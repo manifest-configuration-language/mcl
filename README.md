@@ -16,7 +16,7 @@ miseはGitHub Releaseの添付ファイルからOSとアーキテクチャに合
 
 CLIは`check`、`lint`、`fmt`、`render`、`update`、`fetch`、`lsp`、`completion`などのコマンドを提供します。使い方は`mcl help`で確認できます。
 
-関数とResource Listの組み立て方、名前付き引数とデフォルト引数、Listの展開については[関数とList](docs/function-list-composition.md)を参照してください。
+関数とResource Listの組み立て方、名前付き引数とデフォルト引数、Listの展開については[関数とListの合成](https://mcl.walnuts.dev/guide/functions-and-lists/)を参照してください。
 
 ## Helm出力の再現性
 
@@ -28,7 +28,7 @@ CLIは`check`、`lint`、`fmt`、`render`、`update`、`fetch`、`lsp`、`comple
 mcl render main.mcl --parameter-file cluster.json --parameter-file app-settings.json
 ```
 
-Kubernetes出力の検証には、既定で組み込みの`v1.37.1` OpenAPI Schemaを使います。対象クラスタに合わせる場合は`--kubernetes-version v1.36.4`のように指定します。対応するKubernetes versionは[Project configuration](docs/project-configuration.md)に記載しています。
+Kubernetes出力の検証には、既定で組み込みの`v1.37.1` OpenAPI Schemaを使います。対象クラスタに合わせる場合は`--kubernetes-version v1.36.4`のように指定します。設定の詳細は[プロジェクト設定](https://mcl.walnuts.dev/guide/project-configuration/)を参照してください。
 
 `mcl update`は依存のLockfileを更新します。既存の`mcl.lock`に固定された依存を取得するときは`mcl fetch --locked main.mcl`を実行してください。`fetch --locked`はLockfileを変更せず、取得した依存をcacheへ保存します。cacheが揃っていれば、通常の`mcl render`はネットワーク接続なしで実行できます。
 
