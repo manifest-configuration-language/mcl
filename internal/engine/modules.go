@@ -300,7 +300,11 @@ func evaluateFileWithFilesystemMode(ctx context.Context, path string, update, fe
 	if err != nil {
 		return Bundle{}, err
 	}
-	crdSchemas, err := loadCRDSchemaCatalogForRuntimeBundle(ctx, dependencies, crdSchemaSources, runtimeBundle, update)
+	crdSchemas, err := loadCRDSchemaCatalogForRuntimeBundle(ctx, dependencies, crdSchemaSources, runtimeBundle, options.KubernetesVersion, update)
+	if err != nil {
+		return Bundle{}, err
+	}
+	crdSchemas, err = registerRuntimeBundleCRDSchemas(ctx, runtimeBundle, crdSchemas)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -475,7 +479,11 @@ func evaluateSourceWithFilesystemAndParameters(ctx context.Context, path, source
 	if err != nil {
 		return Bundle{}, loadedModules, err
 	}
-	crdSchemas, err := loadCRDSchemaCatalogForRuntimeBundle(ctx, dependencies, crdSchemaSources, runtimeBundle, false)
+	crdSchemas, err := loadCRDSchemaCatalogForRuntimeBundle(ctx, dependencies, crdSchemaSources, runtimeBundle, options.KubernetesVersion, false)
+	if err != nil {
+		return Bundle{}, loadedModules, err
+	}
+	crdSchemas, err = registerRuntimeBundleCRDSchemas(ctx, runtimeBundle, crdSchemas)
 	if err != nil {
 		return Bundle{}, loadedModules, err
 	}

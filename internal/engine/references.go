@@ -597,7 +597,8 @@ func resolveTypedOverlayContinuation(continuation *typedOverlayContinuation, sta
 	if err := resolve(&patch); err != nil {
 		return RuntimeValue{}, err
 	}
-	merged, err := mergeRuntimeValues(base, patch)
+	annotateRuntimeKubernetesMergeSchema(&base, patch, state.Module)
+	merged, err := mergeRuntimeValues(base, patch, state.Budget)
 	if err != nil {
 		return RuntimeValue{}, err
 	}

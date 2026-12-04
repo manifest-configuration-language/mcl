@@ -13,6 +13,7 @@ func evaluateRuntimeOptionalReference(text string, context typedEvaluationContex
 	if !exists {
 		return RuntimeValue{}, sourceDiagnostic(context.sourcePath, SourceSpan{}, fmt.Errorf("%w %q", errUndefinedName, root))
 	}
+	annotateRuntimeKubernetesSchema(&value, context.module)
 	if context.stack == nil {
 		context.stack = make(map[string]bool)
 	}
@@ -242,6 +243,7 @@ func (expression typedExpression) evaluate(context typedEvaluationContext) (Runt
 		if !exists {
 			return RuntimeValue{}, sourceDiagnostic(context.sourcePath, expression.span, fmt.Errorf("%w %q", errUndefinedName, root))
 		}
+		annotateRuntimeKubernetesSchema(&resolved, context.module)
 		if context.stack == nil {
 			context.stack = make(map[string]bool)
 		}
@@ -494,7 +496,16 @@ func (expression typedExpression) evaluate(context typedEvaluationContext) (Runt
 				}},
 			}, nil
 		}
-		merged, err := mergeRuntimeValues(base, patch)
+		if shouldDeferKubernetesSchemaMerge(base, context.module) || (!runtimeHasKubernetesGVK(base) && shouldDeferKubernetesSchemaMerge(patch, context.module)) {
+			return RuntimeValue{
+				Value: runtimeValueData{Kind: Null, Span: expression.span, SourcePath: context.sourcePath},
+				Deferred: &typedContinuation{Overlay: &typedOverlayContinuation{
+					Base: base, Patch: patch, SourcePath: context.sourcePath, Span: expression.span,
+				}},
+			}, nil
+		}
+		annotateRuntimeKubernetesMergeSchema(&base, patch, context.module)
+		merged, err := mergeRuntimeValues(base, patch, context.budget)
 		if err != nil {
 			return RuntimeValue{}, sourceDiagnostic(context.sourcePath, expression.span, err)
 		}

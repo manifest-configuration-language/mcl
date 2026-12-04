@@ -58,8 +58,8 @@ func loadCRDSchemaCatalog(ctx context.Context, files *projectFilesystem, depende
 	return loadCRDSchemaCatalogSources(ctx, dependencies, groups)
 }
 
-func loadCRDSchemaCatalogForRuntimeBundle(ctx context.Context, dependencies *dependency.Lock, sources []groupedCRDSchemaSource, bundle *RuntimeBundle, update bool) (map[customResourceDefinitionKey]crdVersionSchema, error) {
-	if !update && !runtimeBundleRequiresCRDSchemaCatalog(bundle) {
+func loadCRDSchemaCatalogForRuntimeBundle(ctx context.Context, dependencies *dependency.Lock, sources []groupedCRDSchemaSource, bundle *RuntimeBundle, kubernetesVersion string, update bool) (map[customResourceDefinitionKey]crdVersionSchema, error) {
+	if !update && !runtimeBundleRequiresCRDSchemaCatalog(bundle, kubernetesVersion) {
 		return nil, nil
 	}
 

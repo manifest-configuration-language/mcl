@@ -49,34 +49,90 @@ type customResourceDefinitionKey struct {
 	kind    string
 }
 
-func runtimeBundleRequiresCRDSchemaCatalog(bundle *RuntimeBundle) bool {
+func runtimeBundleRequiresCRDSchemaCatalog(bundle *RuntimeBundle, kubernetesVersion string) bool {
 	if bundle == nil {
 		return false
 	}
 	for _, artifact := range bundle.Artifacts {
-		resource := runtimeNodeContents(artifact.Value)
-		kind, hasKind := runtimeStringField(resource, "kind")
-		if !hasKind {
-			continue
-		}
-		if kind == kindCustomResourceDefinition {
-			return true
-		}
-		apiVersion, hasAPIVersion := runtimeStringField(resource, "apiVersion")
-		group, version, grouped := strings.Cut(apiVersion, "/")
-		if !hasAPIVersion || !grouped || group == "" || version == "" || strings.Contains(version, "/") {
-			continue
-		}
-		key := kubernetesResourceKey{Group: group, Kind: kind}
-		if _, known := builtinKubernetesResourceDescriptors[key]; !known {
-			return true
-		}
-		if !k8sschema.HasBuiltinSchema(apiVersion, kind) {
+		if runtimeValueRequiresCRDSchemaCatalog(artifact.Value, kubernetesVersion, 0) {
 			return true
 		}
 	}
 
 	return false
+}
+
+func runtimeValueRequiresCRDSchemaCatalog(value RuntimeValue, kubernetesVersion string, depth int) bool {
+	if depth > 128 {
+		return true
+	}
+	resource := runtimeNodeContents(value)
+	if runtimeResourceRequiresCRDSchemaCatalog(resource, kubernetesVersion) {
+		return true
+	}
+	if value.Deferred == nil || value.Deferred.Overlay == nil {
+		return false
+	}
+	overlay := value.Deferred.Overlay
+	base := runtimeNodeContents(overlay.Base)
+	if runtimeValueRequiresCRDSchemaCatalog(overlay.Base, kubernetesVersion, depth+1) {
+		return true
+	}
+	return !runtimeHasKubernetesGVK(base) && runtimeValueRequiresCRDSchemaCatalog(overlay.Patch, kubernetesVersion, depth+1)
+}
+
+func runtimeResourceRequiresCRDSchemaCatalog(resource RuntimeValue, kubernetesVersion string) bool {
+	if provenance := runtimeSchemaProvenance(resource); provenance != nil {
+		separator := strings.LastIndexByte(provenance.ResourceType, '/')
+		if separator > 0 {
+			apiVersion, kind := provenance.ResourceType[:separator], provenance.ResourceType[separator+1:]
+			if !k8sschema.HasBuiltinSchemaForVersion(kubernetesVersion, apiVersion, kind) {
+				return true
+			}
+		}
+	}
+	kind, hasKind := runtimeStringField(resource, "kind")
+	if !hasKind {
+		return false
+	}
+	if kind == kindCustomResourceDefinition {
+		return true
+	}
+	apiVersion, hasAPIVersion := runtimeStringField(resource, "apiVersion")
+	group, version, grouped := strings.Cut(apiVersion, "/")
+	if !hasAPIVersion || !grouped || group == "" || version == "" || strings.Contains(version, "/") {
+		return false
+	}
+	key := kubernetesResourceKey{Group: group, Kind: kind}
+	if _, known := builtinKubernetesResourceDescriptors[key]; !known {
+		return true
+	}
+	if !k8sschema.HasBuiltinSchemaForVersion(kubernetesVersion, apiVersion, kind) {
+		return true
+	}
+
+	return false
+}
+
+func registerRuntimeBundleCRDSchemas(ctx context.Context, bundle *RuntimeBundle, catalog map[customResourceDefinitionKey]crdVersionSchema) (map[customResourceDefinitionKey]crdVersionSchema, error) {
+	schemas := maps.Clone(catalog)
+	if schemas == nil {
+		schemas = make(map[customResourceDefinitionKey]crdVersionSchema)
+	}
+	if bundle == nil {
+		return schemas, nil
+	}
+	for index := range bundle.Artifacts {
+		resource := runtimeNodeContents(bundle.Artifacts[index].Value)
+		kind, _ := runtimeStringField(resource, "kind")
+		if kind != kindCustomResourceDefinition {
+			continue
+		}
+		if err := registerRuntimeCustomResourceDefinition(ctx, schemas, resource); err != nil {
+			return nil, fmt.Errorf("CustomResourceDefinition artifact %d: %w", index+1, err)
+		}
+	}
+	return schemas, nil
 }
 
 // KubernetesのCustomResourceDefinitionのKind名。

@@ -3,6 +3,7 @@ package engine
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -1070,7 +1071,14 @@ func equalRuntimeValues(left, right RuntimeValue) bool {
 	}
 }
 
-func mergeRuntimeValues(base, patch RuntimeValue) (RuntimeValue, error) {
+func mergeRuntimeValues(base, patch RuntimeValue, budgets ...*functionBudget) (RuntimeValue, error) {
+	var budget *functionBudget
+	if len(budgets) > 0 {
+		budget = budgets[0]
+	}
+	if err := budget.consumeStep(); err != nil {
+		return RuntimeValue{}, err
+	}
 	if patch.Kind() == Null {
 		patch.Value.OmitSourceSnippet = patch.Value.OmitSourceSnippet || base.Metadata().OmitSourceSnippet
 		patch.Value.SourceLocations = mergedOverrideSourceLocations(base.Metadata(), patch.Metadata())
@@ -1082,8 +1090,11 @@ func mergeRuntimeValues(base, patch RuntimeValue) (RuntimeValue, error) {
 		return patch, nil
 	}
 	baseContents, patchContents := runtimeMapContents(base), runtimeMapContents(patch)
+	if err := validateMergeResourceGVK(baseContents, patchContents); err != nil {
+		return RuntimeValue{}, err
+	}
 	if base.Kind() == Node && base.Base != nil {
-		merged, err := mergeRuntimeValues(*base.Base, patch)
+		merged, err := mergeRuntimeValues(*base.Base, patch, budget)
 		if err != nil {
 			return RuntimeValue{}, err
 		}
@@ -1102,6 +1113,26 @@ func mergeRuntimeValues(base, patch RuntimeValue) (RuntimeValue, error) {
 	}
 	switch baseContents.Kind() {
 	case Map:
+		if schema := runtimeSchemaType(baseContents); schema != nil {
+			if schema.TopologyError != "" {
+				return RuntimeValue{}, runtimeSchemaMergeError(baseContents, fmt.Errorf("invalid merge schema: %s", schema.TopologyError))
+			}
+			if schema.MapType != "" && schema.MapType != "atomic" && schema.MapType != "granular" {
+				return RuntimeValue{}, runtimeSchemaMergeError(baseContents, fmt.Errorf("invalid map type %q", schema.MapType))
+			}
+			if schema.MapType == "atomic" {
+				replacement := patch
+				replacementContents := runtimeNodeContentsPointer(&replacement)
+				replacementContents.Value.OmitSourceSnippet = baseContents.Metadata().OmitSourceSnippet || patchContents.Metadata().OmitSourceSnippet
+				replacementContents.Value.setLifecycleMetadata(metadata)
+				replacementContents.Value.SourceLocations = mergedOverrideSourceLocations(baseContents.Metadata(), patchContents.Metadata())
+				inheritRuntimeTypeProvenance(&replacement, baseContents, patchContents)
+				if err := validateRuntimeInheritedConstraints(replacement); err != nil {
+					return RuntimeValue{}, err
+				}
+				return replacement, nil
+			}
+		}
 		result := RuntimeValue{Value: baseContents.Metadata(), Map: slices.Clone(baseContents.Map)}
 		result.Value.OmitSourceSnippet = baseContents.Metadata().OmitSourceSnippet || patchContents.Metadata().OmitSourceSnippet
 		result.Value.SourceLocations = mergedSourceLocations(baseContents.Metadata(), patchContents.Metadata())
@@ -1112,6 +1143,9 @@ func mergeRuntimeValues(base, patch RuntimeValue) (RuntimeValue, error) {
 			}
 		}
 		for _, override := range patchContents.Map {
+			if err := budget.consumeStep(); err != nil {
+				return RuntimeValue{}, err
+			}
 			index, exists := indices[override.Key]
 			if exists {
 				if override.Value.Kind() == Replacement {
@@ -1136,7 +1170,8 @@ func mergeRuntimeValues(base, patch RuntimeValue) (RuntimeValue, error) {
 
 					continue
 				}
-				merged, err := mergeRuntimeValues(result.Map[index].Value, override.Value)
+				existing := result.Map[index].Value
+				merged, err := mergeRuntimeValues(existing, override.Value, budget)
 				if err != nil {
 					return RuntimeValue{}, fmt.Errorf("field %q: %w", override.Key, err)
 				}
@@ -1162,15 +1197,32 @@ func mergeRuntimeValues(base, patch RuntimeValue) (RuntimeValue, error) {
 		if baseContents.Kind() != patchContents.Kind() && baseContents.Kind() == AdapterBundle {
 			patchContents.Value.Kind = AdapterBundle
 		}
-		patchContents.Value.OmitSourceSnippet = baseContents.Metadata().OmitSourceSnippet || patchContents.Metadata().OmitSourceSnippet
-		patchContents.Value.setLifecycleMetadata(metadata)
-		patchContents.Value.SourceLocations = mergedOverrideSourceLocations(baseContents.Metadata(), patchContents.Metadata())
-		inheritRuntimeTypeProvenance(&patchContents, baseContents, patchContents)
-		if err := validateRuntimeInheritedConstraints(patchContents); err != nil {
+		if merged, handled, err := mergeKubernetesList(baseContents, patchContents, budget); handled || err != nil {
+			if err != nil {
+				return RuntimeValue{}, err
+			}
+			merged.Value.OmitSourceSnippet = baseContents.Metadata().OmitSourceSnippet || patchContents.Metadata().OmitSourceSnippet
+			merged.Value.setLifecycleMetadata(metadata)
+			merged.Value.SourceLocations = mergedOverrideSourceLocations(baseContents.Metadata(), patchContents.Metadata())
+			inheritRuntimeTypeProvenance(&merged, baseContents, patchContents)
+			if err := validateRuntimeInheritedConstraints(merged); err != nil {
+				return RuntimeValue{}, err
+			}
+
+			return merged, nil
+		}
+		replacement := patch
+		replacementContents := runtimeNodeContentsPointer(&replacement)
+		replacementContents.Value.Kind = patchContents.Kind()
+		replacementContents.Value.OmitSourceSnippet = baseContents.Metadata().OmitSourceSnippet || patchContents.Metadata().OmitSourceSnippet
+		replacementContents.Value.setLifecycleMetadata(metadata)
+		replacementContents.Value.SourceLocations = mergedOverrideSourceLocations(baseContents.Metadata(), patchContents.Metadata())
+		inheritRuntimeTypeProvenance(&replacement, baseContents, patchContents)
+		if err := validateRuntimeInheritedConstraints(replacement); err != nil {
 			return RuntimeValue{}, err
 		}
 
-		return patchContents, nil
+		return replacement, nil
 	case Bool, Integer, Decimal, String:
 		patchContents.Value.Kind = baseContents.Kind()
 		patchContents.Value.setLifecycleMetadata(metadata)
@@ -1185,6 +1237,336 @@ func mergeRuntimeValues(base, patch RuntimeValue) (RuntimeValue, error) {
 		return RuntimeValue{}, fmt.Errorf("cannot replace Null with %s using with", kindName(patchContents.Kind()))
 	default:
 		return RuntimeValue{}, fmt.Errorf("cannot merge %s", kindName(baseContents.Kind()))
+	}
+}
+
+func validateMergeResourceGVK(base, patch RuntimeValue) error {
+	provenance := runtimeSchemaProvenance(base)
+	if provenance == nil || provenance.Path != "" || len(provenance.PathSegments) != 0 {
+		return nil
+	}
+	baseVersion, baseHasVersion := runtimeStringField(base, "apiVersion")
+	baseKind, baseHasKind := runtimeStringField(base, "kind")
+	patchVersion, patchHasVersion := runtimeStringField(patch, "apiVersion")
+	patchKind, patchHasKind := runtimeStringField(patch, "kind")
+	if baseHasVersion && baseHasKind {
+		effectiveVersion, effectiveKind := baseVersion, baseKind
+		if patchHasVersion {
+			effectiveVersion = patchVersion
+		}
+		if patchHasKind {
+			effectiveKind = patchKind
+		}
+		if effectiveVersion != baseVersion || effectiveKind != baseKind {
+			return fmt.Errorf("cannot merge Kubernetes resources with different GVKs %s/%s and %s/%s", baseVersion, baseKind, effectiveVersion, effectiveKind)
+		}
+	}
+	return nil
+}
+
+func runtimeSchemaType(value RuntimeValue) *ResolvedType {
+	typing := value.Metadata().Typing
+	if typing == nil || typing.SchemaProvenance == nil {
+		return nil
+	}
+
+	return typing.SchemaProvenance.Type
+}
+
+func runtimeSchemaMergeError(value RuntimeValue, err error) error {
+	provenance := runtimeSchemaProvenance(value)
+	if provenance == nil {
+		return err
+	}
+	path := provenance.ResourceType
+	if provenance.Path != "" {
+		path += "." + provenance.Path
+	}
+	return fmt.Errorf("kubernetes schema %s: %w", path, err)
+}
+
+func mergeKubernetesList(base, patch RuntimeValue, budget *functionBudget) (RuntimeValue, bool, error) {
+	schema := runtimeSchemaType(base)
+	if schema == nil {
+		return RuntimeValue{}, false, nil
+	}
+	locationError := func(err error) error { return runtimeSchemaMergeError(base, err) }
+	if schema.TopologyError != "" {
+		return RuntimeValue{}, true, locationError(fmt.Errorf("invalid merge schema: %s", schema.TopologyError))
+	}
+	topology := schema.ListType
+	if topology == "" {
+		for _, strategy := range schema.PatchStrategy {
+			if strategy != "merge" && strategy != "retainKeys" {
+				return RuntimeValue{}, true, locationError(fmt.Errorf("unsupported Kubernetes patch strategy %q", strategy))
+			}
+		}
+		mergeStrategy := slices.Contains(schema.PatchStrategy, "merge")
+		if len(schema.ListMapKeys) > 0 && !mergeStrategy {
+			return RuntimeValue{}, true, locationError(errors.New("invalid Kubernetes list schema: list map keys require list type map or legacy merge strategy"))
+		}
+		if schema.PatchMergeKey != "" && !mergeStrategy {
+			return RuntimeValue{}, true, locationError(errors.New("invalid Kubernetes list schema: patch merge key is set without merge strategy"))
+		}
+		if mergeStrategy && schema.Element != nil && schemaTypeIsMap(*schema.Element) {
+			if schema.PatchMergeKey == "" {
+				return RuntimeValue{}, true, locationError(errors.New("invalid Kubernetes list schema: map merge strategy requires a patch merge key"))
+			}
+			if _, exists := schemaFieldType(*schema.Element, schema.PatchMergeKey); !exists {
+				return RuntimeValue{}, true, locationError(fmt.Errorf("invalid Kubernetes list schema: patch merge key %q is not an element field", schema.PatchMergeKey))
+			}
+			topology, schema.ListMapKeys = "map", []string{schema.PatchMergeKey}
+		} else if mergeStrategy && schema.Element != nil && !schemaTypeIsMap(*schema.Element) {
+			topology = "set"
+		}
+	}
+	if topology == "" {
+		topology = "atomic"
+	}
+	if topology != "map" && len(schema.ListMapKeys) > 0 {
+		return RuntimeValue{}, true, locationError(fmt.Errorf("invalid Kubernetes list schema: list map keys are not valid with list type %q", topology))
+	}
+	switch topology {
+	case "atomic":
+		return RuntimeValue{}, false, nil
+	case "set":
+		items := slices.Clone(base.List)
+		if err := validateUniqueSetValues(items, "base", budget); err != nil {
+			return RuntimeValue{}, true, locationError(err)
+		}
+		if err := validateUniqueSetValues(patch.List, "patch", budget); err != nil {
+			return RuntimeValue{}, true, locationError(err)
+		}
+		for _, candidate := range patch.List {
+			if err := budget.consumeStep(); err != nil {
+				return RuntimeValue{}, true, err
+			}
+			found := false
+			for _, existing := range items {
+				if err := budget.consumeStep(); err != nil {
+					return RuntimeValue{}, true, err
+				}
+				equal, err := equalKubernetesSetValues(existing, candidate, budget)
+				if err != nil {
+					return RuntimeValue{}, true, err
+				}
+				if equal {
+					found = true
+					break
+				}
+			}
+			if !found {
+				items = append(items, candidate)
+			}
+		}
+		base.List = items
+		return base, true, nil
+	case "map":
+		if len(schema.ListMapKeys) == 0 || schema.Element == nil {
+			return RuntimeValue{}, true, locationError(errors.New("invalid Kubernetes list map schema: missing list map keys or element schema"))
+		}
+		items := slices.Clone(base.List)
+		if err := validateUniqueListMapKeys(items, schema.ListMapKeys, *schema.Element, "base", budget); err != nil {
+			return RuntimeValue{}, true, locationError(err)
+		}
+		if err := validateUniqueListMapKeys(patch.List, schema.ListMapKeys, *schema.Element, "patch", budget); err != nil {
+			return RuntimeValue{}, true, locationError(err)
+		}
+		for patchIndex, candidate := range patch.List {
+			if err := budget.consumeStep(); err != nil {
+				return RuntimeValue{}, true, err
+			}
+			key, err := kubernetesListMapKey(candidate, schema.ListMapKeys, *schema.Element, budget)
+			if err != nil {
+				return RuntimeValue{}, true, fmt.Errorf("patch list element %d: %w", patchIndex+1, err)
+			}
+			match := -1
+			for index, existing := range items {
+				if err := budget.consumeStep(); err != nil {
+					return RuntimeValue{}, true, err
+				}
+				existingKey, keyErr := kubernetesListMapKey(existing, schema.ListMapKeys, *schema.Element, budget)
+				if keyErr != nil {
+					return RuntimeValue{}, true, fmt.Errorf("base list element %d: %w", index+1, keyErr)
+				}
+				equal, compareErr := equalRuntimeKeyTuples(key, existingKey, budget)
+				if compareErr != nil {
+					return RuntimeValue{}, true, compareErr
+				}
+				if equal {
+					match = index
+				}
+			}
+			if match >= 0 {
+				merged, mergeErr := mergeRuntimeValues(items[match], candidate, budget)
+				if mergeErr != nil {
+					return RuntimeValue{}, true, fmt.Errorf("list element %d: %w", patchIndex+1, mergeErr)
+				}
+				items[match] = merged
+			} else {
+				items = append(items, candidate)
+			}
+		}
+		base.List = items
+		return base, true, nil
+	default:
+		return RuntimeValue{}, true, locationError(fmt.Errorf("invalid Kubernetes list type %q", topology))
+	}
+}
+
+func schemaTypeIsMap(schema ResolvedType) bool {
+	return schema.Name == typeMap || schema.Fields != nil || schema.OpenRecord
+}
+
+func validateUniqueSetValues(items []RuntimeValue, side string, budget *functionBudget) error {
+	for index, item := range items {
+		if err := budget.consumeStep(); err != nil {
+			return err
+		}
+		for previous := range index {
+			if err := budget.consumeStep(); err != nil {
+				return err
+			}
+			equal, err := equalKubernetesSetValues(items[previous], item, budget)
+			if err != nil {
+				return err
+			}
+			if equal {
+				return runtimeValueDiagnostic(item, fmt.Errorf("duplicate Kubernetes set value in %s list at elements %d and %d", side, previous+1, index+1))
+			}
+		}
+	}
+	return nil
+}
+
+func validateUniqueListMapKeys(items []RuntimeValue, keys []string, elementSchema ResolvedType, side string, budget *functionBudget) error {
+	seen := make([][]RuntimeValue, 0, len(items))
+	for index, item := range items {
+		if err := budget.consumeStep(); err != nil {
+			return err
+		}
+		key, err := kubernetesListMapKey(item, keys, elementSchema, budget)
+		if err != nil {
+			return runtimeValueDiagnostic(item, fmt.Errorf("%s list element %d: %w", side, index+1, err))
+		}
+		for previous, existing := range seen {
+			if err := budget.consumeStep(); err != nil {
+				return err
+			}
+			equal, err := equalRuntimeKeyTuples(existing, key, budget)
+			if err != nil {
+				return err
+			}
+			if equal {
+				return runtimeValueDiagnostic(item, fmt.Errorf("duplicate Kubernetes list map key in %s list at elements %d and %d", side, previous+1, index+1))
+			}
+		}
+		seen = append(seen, key)
+	}
+	return nil
+}
+
+func runtimeValueDiagnostic(value RuntimeValue, err error) error {
+	metadata := value.Metadata()
+	if metadata.SourcePath == "" || metadata.Span.End <= metadata.Span.Start {
+		return err
+	}
+	return sourceDiagnostic(metadata.SourcePath, metadata.Span, err)
+}
+
+func kubernetesListMapKey(value RuntimeValue, keys []string, elementSchema ResolvedType, budget *functionBudget) ([]RuntimeValue, error) {
+	contents := runtimeMapContents(value)
+	if contents.Kind() != Map {
+		return nil, errors.New("expected a map element")
+	}
+	result := make([]RuntimeValue, len(keys))
+	for index, name := range keys {
+		if err := budget.consumeStep(); err != nil {
+			return nil, err
+		}
+		key, exists := contents.MapLookup(name)
+		if !exists {
+			fieldSchema, known := schemaFieldType(elementSchema, name)
+			if known && fieldSchema.DefaultSet {
+				defaultValue, err := runtimeValueFromJSON(jsontext.Value(fieldSchema.DefaultJSON), name, ParameterSource{}, false)
+				if err != nil {
+					return nil, fmt.Errorf("invalid default for list map key %q: %w", name, err)
+				}
+				result[index] = defaultValue
+				continue
+			}
+			return nil, fmt.Errorf("missing list map key %q", name)
+		}
+		if key.Kind() == Null {
+			return nil, fmt.Errorf("missing list map key %q", name)
+		}
+		result[index] = key
+	}
+	return result, nil
+}
+
+func equalRuntimeKeyTuples(left, right []RuntimeValue, budget *functionBudget) (bool, error) {
+	if len(left) != len(right) {
+		return false, nil
+	}
+	for index := range left {
+		equal, err := equalKubernetesSetValues(left[index], right[index], budget)
+		if err != nil {
+			return false, err
+		}
+		if !equal {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func equalKubernetesSetValues(left, right RuntimeValue, budget *functionBudget) (bool, error) {
+	if err := budget.consumeStep(); err != nil {
+		return false, err
+	}
+	left, right = runtimeMapContents(left), runtimeMapContents(right)
+	if left.Kind() != right.Kind() {
+		return false, nil
+	}
+	switch left.Kind() {
+	case Map:
+		if len(left.Entries()) != len(right.Entries()) {
+			return false, nil
+		}
+		for _, entry := range left.Entries() {
+			if err := budget.consumeStep(); err != nil {
+				return false, err
+			}
+			other, exists := runtimeMapValue(right, entry.Key)
+			if !exists {
+				return false, nil
+			}
+			equal, err := equalKubernetesSetValues(entry.Value, other, budget)
+			if err != nil {
+				return false, err
+			}
+			if !equal {
+				return false, nil
+			}
+		}
+		return true, nil
+	case List, AdapterBundle:
+		if len(left.List) != len(right.List) {
+			return false, nil
+		}
+		for index := range left.List {
+			equal, err := equalKubernetesSetValues(left.List[index], right.List[index], budget)
+			if err != nil {
+				return false, err
+			}
+			if !equal {
+				return false, nil
+			}
+		}
+		return true, nil
+	default:
+		return equalRuntimeValues(left, right), nil
 	}
 }
 

@@ -68,3 +68,19 @@ let all = [
 ]
 emit each all
 ```
+
+## Kubernetes Resourceの`with`
+
+`with`はMapを再帰的にマージします。Kubernetes Resourceの値では、組み込みOpenAPI Schemaまたは登録済みCRD Schemaのtopologyに従ってMapとListをマージします。Deploymentの`containers`のようなmap Listはキーで要素を照合し、List setは重複しない要素を追加し、atomic Listは指定したList全体へ置き換えます。Schemaのない通常のMCL Listは従来どおり置き換えます。
+
+```mcl
+let updated = deployment with:
+  spec:
+    template:
+      spec:
+        containers:
+          - name: "api"
+            image: "example/api:v2"
+```
+
+Schemaでgranularと指定されたMapは省略フィールドを維持し、atomic MapはMap全体を置き換えます。topologyにかかわらず値全体を明示的に置き換える場合は`replace(value)`を使います。`with`はローカル値を合成するため、Kubernetes API ServerへのApplyやフィールド所有権の管理は行いません。

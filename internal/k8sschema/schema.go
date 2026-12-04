@@ -36,6 +36,14 @@ type builtinValidator struct {
 type Type struct {
 	Kind                 string
 	Element              *Type
+	ListType             string
+	ListMapKeys          []string
+	MapType              string
+	PatchStrategy        []string
+	PatchMergeKey        string
+	TopologyError        string
+	DefaultJSON          string
+	DefaultSet           bool
 	Options              []Type
 	Fields               []Field
 	OpenRecord           bool
@@ -385,6 +393,14 @@ func openAPISchema(schema *spec.Schema, definitions spec.Definitions, refs map[s
 		}
 		inferred = intersect(inferred, alternatives)
 	}
+	if schema.Default != nil {
+		encoded, err := json.Marshal(schema.Default)
+		if err != nil {
+			inferred.TopologyError = fmt.Sprintf("encode schema default: %v", err)
+		} else {
+			inferred.DefaultJSON, inferred.DefaultSet = string(encoded), true
+		}
+	}
 
 	return inferred
 }
@@ -415,7 +431,45 @@ func openAPISchemaKind(kind string, schema *spec.Schema, definitions spec.Defini
 			}
 		}
 
-		return Type{Kind: "List", Element: &element}
+		result := Type{Kind: "List", Element: &element}
+		if raw, exists := schema.Extensions["x-kubernetes-list-type"]; exists {
+			listType, ok := raw.(string)
+			if !ok {
+				result.TopologyError = "x-kubernetes-list-type must be a String"
+			} else {
+				result.ListType = listType
+			}
+		}
+		result.ListMapKeys = stringSlice(schema.Extensions["x-kubernetes-list-map-keys"])
+		if _, exists := schema.Extensions["x-kubernetes-list-map-keys"]; exists && result.ListMapKeys == nil {
+			result.TopologyError = "x-kubernetes-list-map-keys must be a List<String>"
+		}
+		if raw, exists := schema.Extensions["x-kubernetes-patch-strategy"]; exists {
+			strategy, ok := raw.(string)
+			if !ok {
+				result.TopologyError = "x-kubernetes-patch-strategy must be a String"
+			} else {
+				result.PatchStrategy = strings.Fields(strings.ReplaceAll(strategy, ",", " "))
+			}
+		}
+		if raw, exists := schema.Extensions["x-kubernetes-patch-merge-key"]; exists {
+			mergeKey, ok := raw.(string)
+			if !ok {
+				result.TopologyError = "x-kubernetes-patch-merge-key must be a String"
+			} else {
+				result.PatchMergeKey = mergeKey
+			}
+		}
+		if schema.Default != nil {
+			encoded, err := json.Marshal(schema.Default)
+			if err != nil {
+				result.TopologyError = fmt.Sprintf("encode schema default: %v", err)
+			} else {
+				result.DefaultJSON, result.DefaultSet = string(encoded), true
+			}
+		}
+
+		return result
 	case schemaTypeObject:
 		required := make(map[string]bool, len(schema.Required))
 		for _, name := range schema.Required {
@@ -438,7 +492,17 @@ func openAPISchemaKind(kind string, schema *spec.Schema, definitions spec.Defini
 			}
 		}
 
-		return Type{Fields: fields, OpenRecord: open, AdditionalProperties: additional}
+		result := Type{Fields: fields, OpenRecord: open, AdditionalProperties: additional}
+		if raw, exists := schema.Extensions["x-kubernetes-map-type"]; exists {
+			mapType, ok := raw.(string)
+			if !ok {
+				result.TopologyError = "x-kubernetes-map-type must be a String"
+			} else {
+				result.MapType = mapType
+			}
+		}
+
+		return result
 	default:
 		return Type{Kind: "Any"}
 	}
@@ -463,6 +527,10 @@ func structuralSchema(schema *structuralschema.Structural, depth int) Type {
 	case "array":
 		element := structuralSchema(schema.Items, depth+1)
 		inferred = Type{Kind: "List", Element: &element}
+		if schema.XListType != nil {
+			inferred.ListType = *schema.XListType
+		}
+		inferred.ListMapKeys = slices.Clone(schema.XListMapKeys)
 	case schemaTypeObject:
 		required := make(map[string]bool)
 		if schema.ValueValidation != nil {
@@ -485,8 +553,19 @@ func structuralSchema(schema *structuralschema.Structural, depth int) Type {
 			}
 		}
 		inferred = Type{Fields: fields, OpenRecord: open, AdditionalProperties: additional}
+		if schema.XMapType != nil {
+			inferred.MapType = *schema.XMapType
+		}
 	default:
 		inferred = Type{Kind: "Any"}
+	}
+	if schema.Default.Object != nil {
+		encoded, err := json.Marshal(schema.Default.Object)
+		if err != nil {
+			inferred.TopologyError = fmt.Sprintf("encode schema default: %v", err)
+		} else {
+			inferred.DefaultJSON, inferred.DefaultSet = string(encoded), true
+		}
 	}
 	if schema.Nullable && inferred.Kind != "Null" {
 		inferred = union(inferred, Type{Kind: "Null"})

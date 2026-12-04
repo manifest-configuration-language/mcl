@@ -1355,6 +1355,358 @@ func TestMergeByKeyAcceptsNodeWrappedMaps(t *testing.T) {
 	}
 }
 
+func TestWithMergeUsesKubernetesListMapTopology(t *testing.T) {
+	stringValue := func(value string) RuntimeValue {
+		return RuntimeValue{Value: runtimeValueData{Kind: String, Text: value}}
+	}
+	container := func(name, image string, ports ...string) RuntimeValue {
+		entries := []RuntimeEntry{{Key: "name", Value: stringValue(name)}, {Key: "image", Value: stringValue(image)}}
+		if len(ports) > 0 {
+			portValues := make([]RuntimeValue, len(ports))
+			for index, port := range ports {
+				portValues[index] = stringValue(port)
+			}
+			entries = append(entries, RuntimeEntry{Key: "ports", Value: RuntimeValue{Value: runtimeValueData{Kind: List}, List: portValues}})
+		}
+		return RuntimeValue{Value: runtimeValueData{Kind: Map}, Map: entries}
+	}
+	itemSchema := ResolvedType{Name: typeMap, Fields: []TypeField{
+		{Name: "name", Type: ResolvedType{Name: typeString}},
+		{Name: "image", Type: ResolvedType{Name: typeString}},
+		{Name: "ports", Type: ResolvedType{Name: typeList, Element: &ResolvedType{Name: typeString, ListType: "atomic"}}, Optional: true},
+	}}
+	listSchema := ResolvedType{Name: typeList, ListType: "map", ListMapKeys: []string{"name"}, Element: &itemSchema}
+	base := RuntimeValue{Value: runtimeValueData{Kind: List}, List: []RuntimeValue{
+		container("api", "api:v1", "8080"), container("sidecar", "sidecar:v1"),
+	}}
+	base.EnsureTyping().SchemaProvenance = &SchemaProvenance{Type: &listSchema}
+	patch := RuntimeValue{Value: runtimeValueData{Kind: List}, List: []RuntimeValue{container("api", "api:v2")}}
+
+	merged, err := mergeRuntimeValues(base, patch)
+	if err != nil {
+		t.Fatalf("mergeRuntimeValues() error = %v", err)
+	}
+	if len(merged.List) != 2 {
+		t.Fatalf("merged list length = %d, want 2", len(merged.List))
+	}
+	image, exists := runtimeMapValue(merged.List[0], "image")
+	if !exists || image.TextValue() != "api:v2" {
+		t.Fatalf("merged api image = %#v, want api:v2", image)
+	}
+	if _, exists := runtimeMapValue(merged.List[0], "ports"); !exists {
+		t.Fatal("merged api lost its ports")
+	}
+	name, exists := runtimeMapValue(merged.List[1], "name")
+	if !exists || name.TextValue() != "sidecar" {
+		t.Fatalf("second container name = %#v, want sidecar", name)
+	}
+}
+
+func TestBuiltinDeploymentSchemaCarriesContainerMergeTopology(t *testing.T) {
+	t.Parallel()
+	schema, exists := builtinKubernetesSchemaTypeForVersion("v1.37.1", "apps/v1", "Deployment")
+	if !exists {
+		t.Fatal("Deployment schema is not registered")
+	}
+	for _, field := range []string{"spec", "template", "spec", "containers"} {
+		child, found := schemaFieldType(schema, field)
+		if !found {
+			t.Fatalf("schema field %q is missing", field)
+		}
+		schema = *child
+	}
+	if schema.ListType != "map" || len(schema.ListMapKeys) != 1 || schema.ListMapKeys[0] != "name" {
+		t.Fatalf("Deployment containers topology = (%q, %v), want map keyed by name", schema.ListType, schema.ListMapKeys)
+	}
+}
+
+func TestBuiltinDeploymentSchemaMergesNestedContainerValues(t *testing.T) {
+	baseSource := []byte(`apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sample
+spec:
+  selector:
+    matchLabels: {app: sample}
+  template:
+    metadata:
+      labels: {app: sample}
+    spec:
+      containers:
+        - name: api
+          image: api:v1
+          ports:
+            - containerPort: 8080
+        - name: sidecar
+          image: sidecar:v1
+`)
+	baseBundle, err := decodeRuntimeYAMLDocuments(baseSource, "base.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := baseBundle.List[0]
+	annotateRuntimeKubernetesSchema(&base, &ModuleContext{KubernetesVersion: "v1.37.1"})
+	spec, _ := runtimeMapValue(base, "spec")
+	template, _ := runtimeMapValue(spec, "template")
+	podSpec, _ := runtimeMapValue(template, "spec")
+	containers, _ := runtimeMapValue(podSpec, "containers")
+	patchBundle, err := decodeRuntimeYAMLDocuments([]byte("- name: api\n  image: api:v2\n"), "patch.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := patchBundle.List[0]
+	merged, err := mergeRuntimeValues(containers, patch)
+	if err != nil {
+		t.Fatalf("mergeRuntimeValues() error = %v", err)
+	}
+	if len(merged.List) != 2 {
+		t.Fatalf("merged containers length = %d, want 2", len(merged.List))
+	}
+	image, _ := runtimeMapValue(merged.List[0], "image")
+	if image.TextValue() != "api:v2" {
+		t.Fatalf("api image = %q, want api:v2", image.TextValue())
+	}
+	if _, exists := runtimeMapValue(merged.List[0], "ports"); !exists {
+		t.Fatal("api container lost its ports")
+	}
+	name, _ := runtimeMapValue(merged.List[1], "name")
+	if name.TextValue() != "sidecar" {
+		t.Fatalf("second container name = %q, want sidecar", name.TextValue())
+	}
+}
+
+func TestCRDSchemaMergesCompositeListKeys(t *testing.T) {
+	crdBundle, err := decodeRuntimeYAMLDocuments([]byte(`apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: widgets.example.test}
+spec:
+  group: example.test
+  scope: Namespaced
+  names: {plural: widgets, singular: widget, kind: Widget, listKind: WidgetList}
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            apiVersion: {type: string}
+            kind: {type: string}
+            metadata: {type: object}
+            spec:
+              type: object
+              properties:
+                ports:
+                  type: array
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [port, protocol]
+                  items:
+                    type: object
+                    required: [port, protocol]
+                    properties:
+                      port: {type: integer}
+                      protocol: {type: string, default: TCP}
+                      name: {type: string}
+`), "crd.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	crdRuntimeBundle := &RuntimeBundle{Artifacts: []RuntimeArtifact{{Value: crdBundle.List[0]}}}
+	registeredSchemas, err := registerRuntimeBundleCRDSchemas(t.Context(), crdRuntimeBundle, nil)
+	if err != nil {
+		t.Fatalf("registerRuntimeBundleCRDSchemas() error = %v", err)
+	}
+	module := &ModuleContext{}
+	baseBundle, err := decodeRuntimeYAMLDocuments([]byte(`apiVersion: example.test/v1
+kind: Widget
+spec:
+  ports:
+    - {port: 80, protocol: TCP, name: http}
+    - {port: 80, protocol: UDP, name: dns}
+`), "base.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := baseBundle.List[0]
+	annotateRuntimeKubernetesSchema(&base, module)
+	deferredResource := RuntimeValue{Value: runtimeValueData{Kind: Null}, Deferred: &typedContinuation{Overlay: &typedOverlayContinuation{Base: base}}}
+	if !runtimeBundleRequiresCRDSchemaCatalog(&RuntimeBundle{Artifacts: []RuntimeArtifact{{Value: deferredResource}}}, "v1.37.1") {
+		t.Fatal("deferred custom resource did not request loading its configured CRD Catalog")
+	}
+	genericBaseBundle, err := decodeRuntimeYAMLDocuments([]byte("name: generic\n"), "generic.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	customPatchBundle, err := decodeRuntimeYAMLDocuments([]byte("apiVersion: example.test/v1\nkind: Widget\n"), "patch.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deferredCustomPatch := RuntimeValue{Value: runtimeValueData{Kind: Null}, Deferred: &typedContinuation{Overlay: &typedOverlayContinuation{
+		Base: genericBaseBundle.List[0], Patch: customPatchBundle.List[0],
+	}}}
+	if !runtimeBundleRequiresCRDSchemaCatalog(&RuntimeBundle{Artifacts: []RuntimeArtifact{{Value: deferredCustomPatch}}}, "v1.37.1") {
+		t.Fatal("deferred custom resource patch did not request loading its configured CRD Catalog")
+	}
+	spec, _ := runtimeMapValue(base, "spec")
+	portsValue, _ := runtimeMapValue(spec, "ports")
+	patchBundle, err := decodeRuntimeYAMLDocuments([]byte("- {port: 80, name: web}\n"), "patch.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !shouldDeferKubernetesSchemaMerge(portsValue, module) {
+		t.Fatal("nested custom resource list merge was not deferred while its CRD schema was unavailable")
+	}
+	module.CRDSchemas = registeredSchemas
+	if shouldDeferKubernetesSchemaMerge(portsValue, module) {
+		t.Fatal("nested custom resource list merge remained deferred after its CRD schema was registered")
+	}
+	state := &EvaluationState{EvaluationSession: &EvaluationSession{Allocations: &runtimeAllocationBudget{}}, Module: module}
+	merged, err := resolveTypedOverlayContinuation(&typedOverlayContinuation{Base: portsValue, Patch: patchBundle.List[0]}, state, func(*RuntimeValue) error { return nil })
+	if err != nil {
+		t.Fatalf("mergeRuntimeValues() error = %v", err)
+	}
+	if len(merged.List) != 2 {
+		t.Fatalf("merged ports length = %d, want 2", len(merged.List))
+	}
+	name, _ := runtimeMapValue(merged.List[0], "name")
+	if name.TextValue() != "web" {
+		t.Fatalf("TCP port name = %q, want web", name.TextValue())
+	}
+	name, _ = runtimeMapValue(merged.List[1], "name")
+	if name.TextValue() != "dns" {
+		t.Fatalf("UDP port name = %q, want dns", name.TextValue())
+	}
+}
+
+func TestWithMergeUsesAtomicAndSetListTopology(t *testing.T) {
+	intValue := func(value string) RuntimeValue {
+		return RuntimeValue{Value: runtimeValueData{Kind: Integer, Text: value}}
+	}
+	for _, test := range []struct {
+		name     string
+		topology string
+		want     []string
+	}{
+		{name: "atomic", topology: "atomic", want: []string{"2", "3"}},
+		{name: "set", topology: "set", want: []string{"1", "2", "3"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			base := RuntimeValue{Value: runtimeValueData{Kind: List}, List: []RuntimeValue{intValue("1"), intValue("2")}}
+			element := ResolvedType{Name: typeInt}
+			schema := ResolvedType{Name: typeList, ListType: test.topology, Element: &element}
+			base.EnsureTyping().SchemaProvenance = &SchemaProvenance{Type: &schema}
+			patch := RuntimeValue{Value: runtimeValueData{Kind: List}, List: []RuntimeValue{intValue("2"), intValue("3")}}
+			merged, err := mergeRuntimeValues(base, patch)
+			if err != nil {
+				t.Fatalf("mergeRuntimeValues() error = %v", err)
+			}
+			if len(merged.List) != len(test.want) {
+				t.Fatalf("merged length = %d, want %d", len(merged.List), len(test.want))
+			}
+			for index, expected := range test.want {
+				if got := merged.List[index].TextValue(); got != expected {
+					t.Fatalf("merged[%d] = %q, want %q", index, got, expected)
+				}
+			}
+		})
+	}
+}
+
+func TestWithMergeUsesAtomicMapTopology(t *testing.T) {
+	mapValue := func(entries ...RuntimeEntry) RuntimeValue {
+		return RuntimeValue{Value: runtimeValueData{Kind: Map}, Map: entries}
+	}
+	intValue := func(value string) RuntimeValue {
+		return RuntimeValue{Value: runtimeValueData{Kind: Integer, Text: value}}
+	}
+	atomicMap := ResolvedType{Name: typeMap, MapType: "atomic", Fields: []TypeField{{Name: "a", Type: ResolvedType{Name: typeInt}, Optional: true}, {Name: "b", Type: ResolvedType{Name: typeInt}, Optional: true}}}
+	rootSchema := ResolvedType{Name: typeMap, Fields: []TypeField{{Name: "settings", Type: atomicMap, Optional: true}}}
+	base := mapValue(RuntimeEntry{Key: "settings", Value: mapValue(RuntimeEntry{Key: "a", Value: intValue("1")}, RuntimeEntry{Key: "b", Value: intValue("2")})})
+	annotateRuntimeSchemaProvenance(&base, "test/v1/Thing", "", &rootSchema)
+	patch := mapValue(RuntimeEntry{Key: "settings", Value: mapValue(RuntimeEntry{Key: "a", Value: intValue("9")})})
+	merged, err := mergeRuntimeValues(base, patch)
+	if err != nil {
+		t.Fatalf("mergeRuntimeValues() error = %v", err)
+	}
+	settings, _ := runtimeMapValue(merged, "settings")
+	if _, exists := runtimeMapValue(settings, "b"); exists {
+		t.Fatal("atomic settings preserved omitted field b")
+	}
+}
+
+func TestWithMergeUsesLegacyPatchMergeKey(t *testing.T) {
+	entry := func(name, value string) RuntimeValue {
+		return RuntimeValue{Value: runtimeValueData{Kind: Map}, Map: []RuntimeEntry{
+			{Key: "name", Value: RuntimeValue{Value: runtimeValueData{Kind: String, Text: name}}},
+			{Key: "value", Value: RuntimeValue{Value: runtimeValueData{Kind: String, Text: value}}},
+		}}
+	}
+	itemSchema := ResolvedType{Fields: []TypeField{{Name: "name", Type: ResolvedType{Name: typeString}}, {Name: "value", Type: ResolvedType{Name: typeString}}}}
+	listSchema := ResolvedType{Name: typeList, PatchStrategy: []string{"merge"}, PatchMergeKey: "name", Element: &itemSchema}
+	base := RuntimeValue{Value: runtimeValueData{Kind: List}, List: []RuntimeValue{entry("api", "v1"), entry("sidecar", "v1")}}
+	base.EnsureTyping().SchemaProvenance = &SchemaProvenance{Type: &listSchema}
+	patch := RuntimeValue{Value: runtimeValueData{Kind: List}, List: []RuntimeValue{entry("api", "v2")}}
+	merged, err := mergeRuntimeValues(base, patch)
+	if err != nil {
+		t.Fatalf("mergeRuntimeValues() error = %v", err)
+	}
+	if len(merged.List) != 2 {
+		t.Fatalf("merged length = %d, want 2", len(merged.List))
+	}
+	value, _ := runtimeMapValue(merged.List[0], "value")
+	if value.TextValue() != "v2" {
+		t.Fatalf("merged value = %q, want v2", value.TextValue())
+	}
+}
+
+func TestWithMergeRejectsDifferentResourceGVKs(t *testing.T) {
+	resource := func(apiVersion, kind string) RuntimeValue {
+		return RuntimeValue{Value: runtimeValueData{Kind: Map}, Map: []RuntimeEntry{
+			{Key: "apiVersion", Value: RuntimeValue{Value: runtimeValueData{Kind: String, Text: apiVersion}}},
+			{Key: "kind", Value: RuntimeValue{Value: runtimeValueData{Kind: String, Text: kind}}},
+		}}
+	}
+	for _, patch := range []RuntimeValue{resource("v1", "Deployment"), resource("apps/v1", "Pod")} {
+		base := resource("apps/v1", "Deployment")
+		annotateRuntimeKubernetesSchema(&base, &ModuleContext{KubernetesVersion: "v1.37.1"})
+		_, err := mergeRuntimeValues(base, patch)
+		if err == nil || !strings.Contains(err.Error(), "different GVKs") {
+			t.Fatalf("mergeRuntimeValues() error = %v, want different GVK diagnostic", err)
+		}
+	}
+	base := resource("apps/v1", "Deployment")
+	annotations := RuntimeValue{Value: runtimeValueData{Kind: Map}, Map: []RuntimeEntry{
+		{Key: "apiVersion", Value: RuntimeValue{Value: runtimeValueData{Kind: String, Text: "old"}}},
+		{Key: "kind", Value: RuntimeValue{Value: runtimeValueData{Kind: String, Text: "old"}}},
+	}}
+	metadata := RuntimeValue{Value: runtimeValueData{Kind: Map}, Map: []RuntimeEntry{{Key: "annotations", Value: annotations}}}
+	base.Map = append(base.Map, RuntimeEntry{Key: "metadata", Value: metadata})
+	annotateRuntimeKubernetesSchema(&base, &ModuleContext{KubernetesVersion: "v1.37.1"})
+	patchMetadata := RuntimeValue{Value: runtimeValueData{Kind: Map}, Map: []RuntimeEntry{{Key: "annotations", Value: RuntimeValue{Value: runtimeValueData{Kind: Map}, Map: []RuntimeEntry{
+		{Key: "apiVersion", Value: RuntimeValue{Value: runtimeValueData{Kind: String, Text: "new"}}},
+		{Key: "kind", Value: RuntimeValue{Value: runtimeValueData{Kind: String, Text: "new"}}},
+	}}}}}
+	patch := RuntimeValue{Value: runtimeValueData{Kind: Map}, Map: []RuntimeEntry{{Key: "metadata", Value: patchMetadata}}}
+	if _, err := mergeRuntimeValues(base, patch); err != nil {
+		t.Fatalf("mergeRuntimeValues() nested annotations error = %v", err)
+	}
+}
+
+func TestRuntimeBundleCRDSchemaCatalogUsesSelectedKubernetesVersion(t *testing.T) {
+	resource, err := decodeRuntimeYAMLDocuments([]byte("apiVersion: certificates.k8s.io/v1\nkind: PodCertificateRequest\n"), "resource.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := &RuntimeBundle{Artifacts: []RuntimeArtifact{{Value: resource.List[0]}}}
+	if !runtimeBundleRequiresCRDSchemaCatalog(bundle, "v1.36.4") {
+		t.Fatal("resource missing from selected Kubernetes schema did not request CRD catalog loading")
+	}
+	if runtimeBundleRequiresCRDSchemaCatalog(bundle, "v1.37.1") {
+		t.Fatal("built-in resource unexpectedly requested CRD catalog loading")
+	}
+}
+
 func TestKeyOfReportsMissingKeys(t *testing.T) {
 	t.Parallel()
 	source := `let config =

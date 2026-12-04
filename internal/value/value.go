@@ -102,8 +102,14 @@ type TypeProvenance struct {
 type SchemaProvenance struct {
 	ResourceType string
 	Path         string
+	PathSegments []SchemaPathSegment
 	Type         *semtypes.ResolvedType
 	Unknown      bool
+}
+
+type SchemaPathSegment struct {
+	Field       string
+	ListElement bool
 }
 
 type ValueTyping struct {

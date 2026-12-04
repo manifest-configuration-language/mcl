@@ -484,20 +484,54 @@ func annotateBuiltinSchemaProvenanceRuntime(value *RuntimeValue, kubernetesVersi
 }
 
 func annotateUnknownRuntimeSchemaProvenance(value *RuntimeValue, resourceType string) {
+	annotateUnknownRuntimeSchemaPath(value, resourceType, "", nil)
+}
+
+func annotateUnknownRuntimeSchemaPath(value *RuntimeValue, resourceType, path string, pathSegments []SchemaPathSegment) {
+	if value == nil {
+		return
+	}
 	for current := value; current != nil; current = current.Base {
-		current.EnsureTyping().SchemaProvenance = &SchemaProvenance{ResourceType: resourceType, Unknown: true}
+		current.EnsureTyping().SchemaProvenance = &SchemaProvenance{ResourceType: resourceType, Path: path, PathSegments: slices.Clone(pathSegments), Unknown: true}
 		if current.Kind() != Node {
 			break
+		}
+	}
+	contents := runtimeNodeContentsPointer(value)
+	if contents == nil {
+		return
+	}
+	//nolint:exhaustive // Only containers have descendants to annotate.
+	switch contents.Kind() {
+	case Map:
+		for index := range contents.Map {
+			childPath := contents.Map[index].Key
+			if path != "" {
+				childPath = path + "." + childPath
+			}
+			annotateUnknownRuntimeSchemaPath(&contents.Map[index].Value, resourceType, childPath, append(slices.Clone(pathSegments), SchemaPathSegment{Field: contents.Map[index].Key}))
+		}
+	case List, AdapterBundle:
+		itemPath := "[]"
+		if path != "" {
+			itemPath = path + "[]"
+		}
+		for index := range contents.List {
+			annotateUnknownRuntimeSchemaPath(&contents.List[index], resourceType, itemPath, append(slices.Clone(pathSegments), SchemaPathSegment{ListElement: true}))
 		}
 	}
 }
 
 func annotateRuntimeSchemaProvenance(value *RuntimeValue, resourceType, path string, schemaType *ResolvedType) {
+	annotateRuntimeSchemaProvenancePath(value, resourceType, path, nil, schemaType)
+}
+
+func annotateRuntimeSchemaProvenancePath(value *RuntimeValue, resourceType, path string, pathSegments []SchemaPathSegment, schemaType *ResolvedType) {
 	if value == nil || schemaType == nil {
 		return
 	}
 	for current := value; current != nil; current = current.Base {
-		current.EnsureTyping().SchemaProvenance = &SchemaProvenance{ResourceType: resourceType, Path: path, Type: schemaType}
+		current.EnsureTyping().SchemaProvenance = &SchemaProvenance{ResourceType: resourceType, Path: path, PathSegments: slices.Clone(pathSegments), Type: schemaType}
 		if current.Kind() != Node {
 			break
 		}
@@ -519,7 +553,7 @@ func annotateRuntimeSchemaProvenance(value *RuntimeValue, resourceType, path str
 			if path != "" {
 				fieldPath = path + "." + fieldPath
 			}
-			annotateRuntimeSchemaProvenance(&entry.Value, resourceType, fieldPath, fieldType)
+			annotateRuntimeSchemaProvenancePath(&entry.Value, resourceType, fieldPath, append(slices.Clone(pathSegments), SchemaPathSegment{Field: entry.Key}), fieldType)
 		}
 	case List, AdapterBundle:
 		elementType, exists := schemaElementType(*schemaType)
@@ -532,7 +566,7 @@ func annotateRuntimeSchemaProvenance(value *RuntimeValue, resourceType, path str
 			itemPath = path + "[]"
 		}
 		for index := range contents.List {
-			annotateRuntimeSchemaProvenance(&contents.List[index], resourceType, itemPath, elementType)
+			annotateRuntimeSchemaProvenancePath(&contents.List[index], resourceType, itemPath, append(slices.Clone(pathSegments), SchemaPathSegment{ListElement: true}), elementType)
 		}
 	}
 }
@@ -852,7 +886,7 @@ func inheritRuntimeSchemaProvenance(value *RuntimeValue, base, patch RuntimeValu
 	if provenance == nil {
 		return
 	}
-	annotateRuntimeSchemaProvenance(value, provenance.ResourceType, provenance.Path, provenance.Type)
+	annotateRuntimeSchemaProvenancePath(value, provenance.ResourceType, provenance.Path, provenance.PathSegments, provenance.Type)
 }
 
 func equivalentTypeProvenance(origin TypeProvenance, typeExpr ResolvedType, types map[string]ResolvedType) bool {

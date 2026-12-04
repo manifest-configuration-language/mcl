@@ -124,10 +124,10 @@ func TestUpdateLoadsCRDSchemaCatalogForBuiltinOnlyBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	bundle := &RuntimeBundle{Artifacts: []RuntimeArtifact{{Value: resource.List[0]}}}
-	if catalog, err := loadCRDSchemaCatalogForRuntimeBundle(t.Context(), dependencies, sources, bundle, false); err != nil || catalog != nil {
+	if catalog, err := loadCRDSchemaCatalogForRuntimeBundle(t.Context(), dependencies, sources, bundle, "v1.37.1", false); err != nil || catalog != nil {
 		t.Fatalf("loadCRDSchemaCatalogForRuntimeBundle() without update = (%v, %v), want no catalog load", catalog, err)
 	}
-	if _, err := loadCRDSchemaCatalogForRuntimeBundle(t.Context(), dependencies, sources, bundle, true); err == nil || !strings.Contains(err.Error(), "decode CRD schema") {
+	if _, err := loadCRDSchemaCatalogForRuntimeBundle(t.Context(), dependencies, sources, bundle, "v1.37.1", true); err == nil || !strings.Contains(err.Error(), "decode CRD schema") {
 		t.Fatalf("loadCRDSchemaCatalogForRuntimeBundle() with update error = %v, want configured source load", err)
 	}
 }

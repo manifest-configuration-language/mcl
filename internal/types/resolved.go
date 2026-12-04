@@ -19,6 +19,14 @@ type ResolvedType struct {
 	SchemaID             SchemaID
 	ScopeID              TypeScopeID
 	Element              *ResolvedType
+	ListType             string
+	ListMapKeys          []string
+	MapType              string
+	PatchStrategy        []string
+	PatchMergeKey        string
+	TopologyError        string
+	DefaultJSON          string
+	DefaultSet           bool
 	Options              []ResolvedType
 	Fields               []TypeField
 	OpenRecord           bool
@@ -48,6 +56,8 @@ type TypeField struct {
 // Clone returns a deep copy of a resolved type and all nested type data.
 func Clone(typeExpression ResolvedType) ResolvedType {
 	typeExpression.TypeParameters = slices.Clone(typeExpression.TypeParameters)
+	typeExpression.ListMapKeys = slices.Clone(typeExpression.ListMapKeys)
+	typeExpression.PatchStrategy = slices.Clone(typeExpression.PatchStrategy)
 	typeExpression.Arguments = cloneTypes(typeExpression.Arguments)
 	typeExpression.Options = cloneTypes(typeExpression.Options)
 	typeExpression.Fields = slices.Clone(typeExpression.Fields)

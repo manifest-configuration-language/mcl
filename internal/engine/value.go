@@ -35,6 +35,7 @@ type Lifecycle = values.Lifecycle
 type NodeIdentity = values.NodeIdentity
 type TypeProvenance = values.TypeProvenance
 type SchemaProvenance = values.SchemaProvenance
+type SchemaPathSegment = values.SchemaPathSegment
 type ValueTyping = values.ValueTyping
 
 func newNodeIdentity(originPath string, originSpan SourceSpan) *NodeIdentity {
