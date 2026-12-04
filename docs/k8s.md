@@ -1,0 +1,3 @@
+# k8sとmcl
+
+MCLはKubernetes専用の言語ではなく、ある程度汎用的な言語としてあるべきです。ただし、helmを使うとかx-kubernetes-list-typeに対応するとか、Kubernetesを前提とした仕組みや機能については当然許容されます。しかし、例えば（Schemaなしに）metadata.nameが必ず存在しないといけないとかそういうKubernetes固有の制約を言語仕様として組み込むことは避けるべきです。
