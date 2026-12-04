@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net/url"
@@ -38,7 +39,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-const maxChartBytes = 16 << 20
+const (
+	maxChartBytes   = 16 << 20
+	maxChartEntries = 10000
+	maxChartFiles   = 4096
+)
 
 const maxSchemaBytes = 16 << 20
 
@@ -1150,8 +1155,12 @@ func loadChartFS(source fs.FS) (*v2.Chart, string, error) {
 		return nil, "", errors.New("helm chart source must be a directory")
 	}
 	rules := ignore.Empty()
-	if data, err := fs.ReadFile(source, ignore.HelmIgnore); err == nil {
-		rules, err = ignore.Parse(bytes.NewReader(data))
+	var helmIgnore []byte
+	var totalBytes int64
+	if data, err := readChartFile(source, ignore.HelmIgnore, maxChartBytes); err == nil {
+		helmIgnore = data
+		totalBytes = int64(len(helmIgnore))
+		rules, err = ignore.Parse(bytes.NewReader(helmIgnore))
 		if err != nil {
 			return nil, "", fmt.Errorf("parse Helm ignore file: %w", err)
 		}
@@ -1162,8 +1171,9 @@ func loadChartFS(source fs.FS) (*v2.Chart, string, error) {
 
 	files := make([]*archive.BufferedFile, 0)
 	ignoredDirectories := make(map[string]bool)
-	var totalBytes int64
-	err = fs.WalkDir(source, ".", func(name string, entry fs.DirEntry, walkErr error) error {
+	fileCount := 0
+	walkFS := &boundedChartReadDirFS{FS: source, remaining: maxChartEntries}
+	err = fs.WalkDir(walkFS, ".", func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -1193,16 +1203,22 @@ func loadChartFS(source fs.FS) (*v2.Chart, string, error) {
 		if !fileInfo.Mode().IsRegular() {
 			return fmt.Errorf("helm chart contains unsupported file %q", name)
 		}
-		if fileInfo.Size() > maxChartBytes-totalBytes {
+		fileCount++
+		if fileCount > maxChartFiles {
+			return fmt.Errorf("helm chart exceeds the %d-file limit", maxChartFiles)
+		}
+		if name != ignore.HelmIgnore && fileInfo.Size() > maxChartBytes-totalBytes {
 			return fmt.Errorf("helm chart exceeds the %d-byte limit", maxChartBytes)
 		}
-		data, err := fs.ReadFile(source, name)
-		if err != nil {
-			return err
-		}
-		totalBytes += int64(len(data))
-		if totalBytes > maxChartBytes {
-			return fmt.Errorf("helm chart exceeds the %d-byte limit", maxChartBytes)
+		var data []byte
+		if name == ignore.HelmIgnore {
+			data = helmIgnore
+		} else {
+			data, err = readChartFile(source, name, maxChartBytes-totalBytes)
+			if err != nil {
+				return err
+			}
+			totalBytes += int64(len(data))
 		}
 		files = append(files, &archive.BufferedFile{Name: filepath.ToSlash(name), ModTime: fileInfo.ModTime(), Data: bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})})
 
@@ -1220,6 +1236,71 @@ func loadChartFS(source fs.FS) (*v2.Chart, string, error) {
 	}
 
 	return chart, digestChartFiles(files), nil
+}
+
+type boundedChartReadDirFS struct {
+	fs.FS
+	remaining int
+}
+
+func (source *boundedChartReadDirFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	file, err := source.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	reader, ok := file.(fs.ReadDirFile)
+	if !ok {
+		return nil, fmt.Errorf("read Helm chart directory %q: filesystem does not support bounded directory reads", name)
+	}
+	entries := make([]fs.DirEntry, 0)
+	for {
+		batch, err := reader.ReadDir(source.remaining - len(entries) + 1)
+		entries = append(entries, batch...)
+		if len(entries) > source.remaining {
+			return nil, fmt.Errorf("helm chart exceeds the %d-entry traversal limit", maxChartEntries)
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(batch) == 0 {
+			return nil, fmt.Errorf("read Helm chart directory %q: %w", name, io.ErrNoProgress)
+		}
+	}
+	slices.SortFunc(entries, func(left, right fs.DirEntry) int {
+		return strings.Compare(left.Name(), right.Name())
+	})
+	source.remaining -= len(entries)
+
+	return entries, nil
+}
+
+func readChartFile(source fs.FS, name string, remaining int64) ([]byte, error) {
+	file, err := source.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("file %q is not regular", name)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(file, remaining+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > remaining {
+		return nil, fmt.Errorf("file %q exceeds the remaining %d-byte Helm chart limit", name, remaining)
+	}
+
+	return data, nil
 }
 
 func digestChartFiles(files []*archive.BufferedFile) string {

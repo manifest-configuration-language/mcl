@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -668,6 +669,204 @@ func TestLoadReadsProjectFSWithoutMaterializingIgnoredChartFiles(t *testing.T) {
 		t.Fatal("Load() content digest changed after an ignored chart input changed")
 	}
 }
+
+func TestLoadChartFSInputBudgets(t *testing.T) {
+	t.Parallel()
+
+	t.Run("exact byte boundary", func(t *testing.T) {
+		t.Parallel()
+		chartYAML := []byte("apiVersion: v2\nname: app\nversion: 0.1.0\n")
+		helmIgnore := []byte(".helmignore\n")
+		files := fstest.MapFS{
+			".helmignore": &fstest.MapFile{Data: helmIgnore},
+			"Chart.yaml":  &fstest.MapFile{Data: chartYAML},
+			"data":        &fstest.MapFile{Data: []byte(strings.Repeat("x", maxChartBytes-len(chartYAML)-len(helmIgnore)))},
+		}
+		chart, _, err := loadChartFS(files)
+		if err != nil || chart.Metadata.Name != "app" {
+			t.Fatalf("loadChartFS() = (%v, %v), want chart at exact byte limit", chart, err)
+		}
+	})
+
+	t.Run("oversized ignore", func(t *testing.T) {
+		t.Parallel()
+		files := fstest.MapFS{
+			".helmignore": &fstest.MapFile{Data: []byte(strings.Repeat("x", maxChartBytes+1))},
+			"Chart.yaml":  &fstest.MapFile{Data: []byte("apiVersion: v2\nname: app\nversion: 0.1.0\n")},
+		}
+		if _, _, err := loadChartFS(files); err == nil {
+			t.Fatal("loadChartFS() accepted oversized .helmignore")
+		}
+	})
+
+	t.Run("file count", func(t *testing.T) {
+		t.Parallel()
+		files := make(fstest.MapFS, maxChartFiles+1)
+		files["Chart.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: v2\nname: app\nversion: 0.1.0\n")}
+		for index := range maxChartFiles {
+			files[fmt.Sprintf("files/%04d", index)] = &fstest.MapFile{}
+		}
+		if _, _, err := loadChartFS(files); err == nil || !strings.Contains(err.Error(), "file limit") {
+			t.Fatalf("loadChartFS() error = %v, want file-limit error", err)
+		}
+	})
+
+	t.Run("traversal count", func(t *testing.T) {
+		t.Parallel()
+		files := make(fstest.MapFS, maxChartEntries+2)
+		files[".helmignore"] = &fstest.MapFile{Data: []byte("d*\n")}
+		files["Chart.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: v2\nname: app\nversion: 0.1.0\n")}
+		for index := range maxChartEntries {
+			files[fmt.Sprintf("d%04d/file", index)] = &fstest.MapFile{}
+		}
+		if _, _, err := loadChartFS(files); err == nil || !strings.Contains(err.Error(), "traversal limit") {
+			t.Fatalf("loadChartFS() error = %v, want traversal-limit error", err)
+		}
+	})
+}
+
+func TestReadChartFileCapsActualReadsWhenStatUnderreports(t *testing.T) {
+	t.Parallel()
+
+	source := &underreportedChartFS{MapFS: fstest.MapFS{"data": &fstest.MapFile{Data: []byte(strings.Repeat("x", 100))}}}
+	if _, err := readChartFile(source, "data", 5); err == nil {
+		t.Fatal("readChartFile() accepted data beyond the remaining budget")
+	}
+	if source.read != 6 {
+		t.Fatalf("readChartFile() consumed %d bytes, want remaining budget plus one (6)", source.read)
+	}
+}
+
+func TestLoadChartFSBoundsLocalDirectoryEntries(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".helmignore"), []byte("d*\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "Chart.yaml"), []byte("apiVersion: v2\nname: app\nversion: 0.1.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for index := range maxChartEntries {
+		if err := os.Mkdir(filepath.Join(root, fmt.Sprintf("d%04d", index)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := loadChartFS(os.DirFS(root)); err == nil || !strings.Contains(err.Error(), "traversal limit") {
+		t.Fatalf("loadChartFS() error = %v, want traversal-limit error", err)
+	}
+}
+
+func TestBoundedChartReadDirHandlesShortBatchesAndEmptyDirectories(t *testing.T) {
+	t.Parallel()
+
+	t.Run("short batches", func(t *testing.T) {
+		t.Parallel()
+		source := shortReadDirFS{MapFS: fstest.MapFS{
+			"one":   &fstest.MapFile{Data: []byte("1")},
+			"two":   &fstest.MapFile{Data: []byte("2")},
+			"three": &fstest.MapFile{Data: []byte("3")},
+		}}
+		walked := make([]string, 0)
+		err := fs.WalkDir(&boundedChartReadDirFS{FS: source, remaining: 3}, ".", func(name string, _ fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if name != "." {
+				walked = append(walked, name)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(walked, ",") != "one,three,two" {
+			t.Fatalf("walked entries = %v, want [one three two]", walked)
+		}
+	})
+
+	t.Run("empty directory at exact boundary", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		if err := os.Mkdir(filepath.Join(root, "empty"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		walked := 0
+		err := fs.WalkDir(&boundedChartReadDirFS{FS: os.DirFS(root), remaining: 1}, ".", func(name string, _ fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if name != "." {
+				walked++
+			}
+			return nil
+		})
+		if err != nil || walked != 1 {
+			t.Fatalf("WalkDir() = (%d entries, %v), want one entry at the exact limit", walked, err)
+		}
+	})
+}
+
+type shortReadDirFS struct{ fstest.MapFS }
+
+func (source shortReadDirFS) Open(name string) (fs.File, error) {
+	file, err := source.MapFS.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	if reader, ok := file.(fs.ReadDirFile); ok {
+		return shortReadDirFile{ReadDirFile: reader}, nil
+	}
+	return file, nil
+}
+
+type shortReadDirFile struct{ fs.ReadDirFile }
+
+func (file shortReadDirFile) ReadDir(n int) ([]fs.DirEntry, error) {
+	if n > 1 {
+		n = 1
+	}
+	return file.ReadDirFile.ReadDir(n)
+}
+
+type underreportedChartFS struct {
+	fstest.MapFS
+	read int
+}
+
+func (source *underreportedChartFS) Open(name string) (fs.File, error) {
+	file, err := source.MapFS.Open(name)
+	if err != nil || name != "data" {
+		return file, err
+	}
+
+	return &underreportedChartFile{File: file, source: source}, nil
+}
+
+type underreportedChartFile struct {
+	fs.File
+	source *underreportedChartFS
+}
+
+func (file *underreportedChartFile) Stat() (fs.FileInfo, error) {
+	info, err := file.File.Stat()
+	if err != nil {
+		return nil, err
+	}
+
+	return underreportedChartFileInfo{FileInfo: info}, nil
+}
+
+func (file *underreportedChartFile) Read(buffer []byte) (int, error) {
+	read, err := file.File.Read(buffer)
+	file.source.read += read
+
+	return read, err
+}
+
+type underreportedChartFileInfo struct{ fs.FileInfo }
+
+func (info underreportedChartFileInfo) Size() int64 { return 1 }
 
 func TestRenderedFieldMappingsWithBlockTemplate(t *testing.T) {
 	t.Parallel()
