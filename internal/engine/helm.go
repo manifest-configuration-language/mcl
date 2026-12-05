@@ -462,7 +462,7 @@ func helmLifecycle(origin string, document RuntimeValue) (Lifecycle, error) {
 	lifecycle.Events = events
 	lifecycle.Wait = true
 	if weight, exists := annotationValues["helm.sh/hook-weight"]; exists {
-		parsed, err := strconv.Atoi(weight)
+		parsed, err := strconv.ParseInt(weight, 10, 64)
 		if err != nil {
 			return lifecycle, fmt.Errorf("invalid helm.sh/hook-weight %q", weight)
 		}

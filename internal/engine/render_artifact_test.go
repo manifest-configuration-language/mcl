@@ -57,6 +57,42 @@ emit hook
 	}
 }
 
+func TestLifecyclePriorityUsesSignedInt64Range(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		priority string
+		want     int64
+		wantErr  bool
+	}{
+		{priority: "-9223372036854775808", want: -1 << 63},
+		{priority: "9223372036854775807", want: 1<<63 - 1},
+		{priority: "-9223372036854775809", wantErr: true},
+		{priority: "9223372036854775808", wantErr: true},
+	} {
+		t.Run(test.priority, func(t *testing.T) {
+			t.Parallel()
+
+			source := `let hook = lifecycle.attach({apiVersion: "v1", kind: "ConfigMap", metadata: {name: "sample"}}, ["before.create"], ` + test.priority + `, false, [])
+emit hook
+`
+			bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+			if test.wantErr {
+				if err == nil {
+					t.Fatal("EvaluateSource() succeeded for an out-of-range priority")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := bundle.Artifacts[0].Lifecycle.Priority; got != test.want {
+				t.Fatalf("priority = %d, want %d", got, test.want)
+			}
+		})
+	}
+}
+
 func TestExplicitArtifactIdentityAcrossEvaluations(t *testing.T) {
 	t.Parallel()
 	const source = `import "std:list" as lists

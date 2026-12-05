@@ -834,7 +834,7 @@ func lifecycleAttach(arguments []RuntimeValue) (RuntimeValue, error) {
 	if arguments[2].Kind() != Integer {
 		return RuntimeValue{}, errors.New("lifecycle.attach priority must be an Integer")
 	}
-	priority, err := strconv.Atoi(arguments[2].Value.Text)
+	priority, err := strconv.ParseInt(arguments[2].Value.Text, 10, 64)
 	if err != nil {
 		return RuntimeValue{}, errors.New("lifecycle.attach priority is outside the supported range")
 	}

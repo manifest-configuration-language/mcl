@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/manifest-configuration-language/mcl/internal/kubernetes"
@@ -76,7 +77,7 @@ type lifecycleManifest struct {
 type lifecycleArtifactRecord struct {
 	Index     int                          `json:"index"`
 	Events    []string                     `json:"events"`
-	Priority  int                          `json:"priority"`
+	Priority  string                       `json:"priority"`
 	Cleanup   []string                     `json:"cleanup"`
 	Wait      bool                         `json:"wait"`
 	Origin    string                       `json:"origin,omitempty"`
@@ -346,7 +347,7 @@ func (plan *BundleOutputPlan) renderOperation(operation, format string) ([]Rende
 			continue
 		}
 		cleanup := append([]string{}, artifact.Lifecycle.Cleanup...)
-		metadata.Artifacts = append(metadata.Artifacts, lifecycleArtifactRecord{Index: index, Events: slices.Clone(artifact.Lifecycle.Events), Priority: artifact.Lifecycle.Priority, Cleanup: cleanup, Wait: artifact.Lifecycle.Wait, Origin: artifact.Lifecycle.Origin, Documents: documents[index]})
+		metadata.Artifacts = append(metadata.Artifacts, lifecycleArtifactRecord{Index: index, Events: slices.Clone(artifact.Lifecycle.Events), Priority: strconv.FormatInt(artifact.Lifecycle.Priority, 10), Cleanup: cleanup, Wait: artifact.Lifecycle.Wait, Origin: artifact.Lifecycle.Origin, Documents: documents[index]})
 	}
 	data, err := json.Marshal(metadata)
 	if err != nil {
