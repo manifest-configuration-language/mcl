@@ -423,7 +423,17 @@ func evaluateDocument(ctx context.Context, uri, source string, module syntax.Mod
 		if !ok || path == "" {
 			return nil, fmt.Errorf("non-local file URI %q is not supported", uri)
 		}
-		_, dependencies, err := mcl.EvaluateSourceWithOverlaysAndDependenciesContext(ctx, path, source, overlays)
+		result, err := mcl.Evaluate(ctx, mcl.EvaluationRequest{
+			Input: mcl.FileInput{
+				Path:     path,
+				Source:   new(source),
+				Overlays: overlays,
+			},
+		})
+		dependencies := make([]string, 0, len(result.ReadFiles))
+		for _, relative := range result.ReadFiles {
+			dependencies = append(dependencies, filepath.Join(result.ProjectRoot, filepath.FromSlash(relative)))
+		}
 
 		return dependencies, err
 	}

@@ -74,10 +74,13 @@ emit hook
 	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bundle, err := mcl.EvaluateSource(path, source)
+	evaluated, err := mcl.Evaluate(t.Context(), mcl.EvaluationRequest{
+		Input: mcl.FileInput{Path: path, Source: new(source)},
+	})
 	if err != nil {
-		t.Fatalf("EvaluateSource() error = %v", err)
+		t.Fatalf("Evaluate() error = %v", err)
 	}
+	bundle := evaluated.Bundle
 
 	for _, phase := range []string{"main", "before.create"} {
 		t.Run(phase, func(t *testing.T) {
@@ -318,5 +321,33 @@ func TestOperationOutputPermissionsAndRefusalPreserveExistingFiles(t *testing.T)
 	}
 	if string(content) != "locally modified\n" {
 		t.Fatalf("refused replacement changed existing output to %q", content)
+	}
+}
+
+func TestUpdateAndFetchLockedCommandsSupportOperationFlag(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	entryPath := filepath.Join(root, "main.mcl")
+	if err := os.WriteFile(entryPath, []byte(`let cm =
+  apiVersion: "v1"
+  kind: "ConfigMap"
+  metadata:
+    name: "sample"
+emit cm
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), []string{"update", entryPath, "--operation", "create", "--operation", "delete"}); err != nil {
+		t.Fatalf("run(update --operation) error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "mcl.lock")); err != nil {
+		t.Fatalf("mcl.lock was not created by update: %v", err)
+	}
+	if err := run(t.Context(), []string{"fetch", "--locked", "--operation", "delete", entryPath}); err != nil {
+		t.Fatalf("run(fetch --locked --operation delete) error = %v", err)
+	}
+	if err := run(t.Context(), []string{"update", entryPath, "--operation", "bogus"}); err == nil {
+		t.Fatal("run(update --operation bogus) succeeded for unknown operation")
 	}
 }

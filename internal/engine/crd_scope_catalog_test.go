@@ -82,10 +82,11 @@ emit explicitNamespace
 			if _, err := dependency.OpenWithFS(t.Context(), root, false, identity, files); err != nil {
 				t.Fatalf("open dependency lock: %v", err)
 			}
-			bundle, err := EvaluateProjectSourceContext(t.Context(), root, projectFileEntrypoint, test.resources, files, nil)
+			evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files, Source: new(test.resources)}})
 			if err != nil {
-				t.Fatalf("EvaluateProjectSourceContext() error = %v", err)
+				t.Fatalf("Evaluate() error = %v", err)
 			}
+			bundle := evaluated.Bundle
 			_, err = Render(bundle)
 			if test.wantRenderError {
 				if err == nil || !strings.Contains(err.Error(), test.wantError) {

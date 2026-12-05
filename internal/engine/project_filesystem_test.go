@@ -39,18 +39,22 @@ func TestProjectFilesystemReadsRootRelativeFilesAndRejectsTraversal(t *testing.T
 func TestEvaluateSourceReadsImportedModulesFromInjectedFilesystem(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	entry := filepath.Join(root, "main.mcl")
-	dependency := filepath.Join(root, "child.mcl")
-	filesystem := newProjectFilesystem(root, fstest.MapFS{
-		testChildModuleFilename: &fstest.MapFile{Data: []byte("export type Child = String")},
-	})
 
-	_, loaded, err := evaluateSourceWithFilesystem(t.Context(), entry, `import "./child.mcl" as child`, nil, filesystem)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{
+		Input: ProjectInput{
+			ProjectRoot: root,
+			Entrypoint:  "main.mcl",
+			FS: fstest.MapFS{
+				testChildModuleFilename: &fstest.MapFile{Data: []byte("export type Child = String")},
+			},
+			Source: new(`import "./child.mcl" as child`),
+		},
+	})
 	if err != nil {
 		t.Fatalf("evaluate source with injected filesystem: %v", err)
 	}
-	if !slices.Contains(loaded, dependency) {
-		t.Fatalf("loaded modules do not include injected dependency %q: %v", dependency, loaded)
+	if !slices.Contains(evaluated.ReadFiles, testChildModuleFilename) {
+		t.Fatalf("read files do not include injected dependency %q: %v", testChildModuleFilename, evaluated.ReadFiles)
 	}
 }
 

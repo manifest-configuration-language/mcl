@@ -51,6 +51,7 @@ type Lock struct {
 	cacheFilesystem   *rootFilesystem
 	update            bool
 	fetchLocked       bool
+	lockFileRead      bool
 	manifests         map[string]string
 	schemas           map[string]string
 	charts            map[string]string
@@ -120,6 +121,11 @@ func Open(ctx context.Context, root string, update bool, identity ToolchainIdent
 	return openWithFilesystem(ctx, root, update, identity, newOSRootFilesystem(root))
 }
 
+// OpenUpdate opens a dependency lock for a fresh update without retaining stale entries from any existing mcl.lock.
+func OpenUpdate(ctx context.Context, root string, identity ToolchainIdentity) (*Lock, error) {
+	return openWithFilesystemOptions(ctx, root, true, false, false, identity, newOSRootFilesystem(root))
+}
+
 // OpenLockedFetchは記録済み依存だけを取得するLockを開きます。
 func OpenLockedFetch(ctx context.Context, root string, identity ToolchainIdentity) (*Lock, error) {
 	return openLockedFetchWithFilesystem(ctx, root, identity, newOSRootFilesystem(root))
@@ -142,16 +148,48 @@ func OpenWithFS(ctx context.Context, root string, update bool, identity Toolchai
 	return openWithFilesystem(ctx, root, update, identity, newRootFilesystem(root, files))
 }
 
-// OpenLockedFetchWithFSはproject filesystemから記録済み依存だけを取得するLockを開きます。
-func OpenLockedFetchWithFS(ctx context.Context, root string, identity ToolchainIdentity, files fs.FS) (*Lock, error) {
+// OpenUpdateWithFS opens a dependency lock for a fresh update on an atomic writable filesystem.
+func OpenUpdateWithFS(ctx context.Context, root string, identity ToolchainIdentity, files fs.FS) (*Lock, error) {
+	writer, ok := files.(AtomicFileWriter)
+	if !ok {
+		return nil, errors.New("dependency updates require an atomic writable filesystem")
+	}
+
+	return OpenUpdateWithFSAndWriter(ctx, root, identity, files, writer)
+}
+
+// OpenUpdateWithFSAndWriter opens a dependency lock for a fresh update using separate read and atomic write filesystems.
+func OpenUpdateWithFSAndWriter(ctx context.Context, root string, identity ToolchainIdentity, files fs.FS, writer AtomicFileWriter) (*Lock, error) {
 	if files == nil {
 		return nil, errors.New("dependency filesystem is required")
 	}
-	if _, ok := files.(AtomicFileWriter); !ok {
+	if writer == nil {
+		return nil, errors.New("dependency updates require an atomic writable filesystem")
+	}
+
+	return openWithFilesystemOptions(ctx, root, true, false, false, identity, newRootFilesystemWithWriter(root, files, writer))
+}
+
+// OpenLockedFetchWithFSはproject filesystemから記録済み依存だけを取得するLockを開きます。
+func OpenLockedFetchWithFS(ctx context.Context, root string, identity ToolchainIdentity, files fs.FS) (*Lock, error) {
+	writer, ok := files.(AtomicFileWriter)
+	if !ok {
 		return nil, errors.New("locked dependency fetches require an atomic writable filesystem")
 	}
 
-	return openLockedFetchWithFilesystem(ctx, root, identity, newRootFilesystem(root, files))
+	return OpenLockedFetchWithFSAndWriter(ctx, root, identity, files, writer)
+}
+
+// OpenLockedFetchWithFSAndWriter opens a locked-fetch dependency lock using separate read and atomic write filesystems.
+func OpenLockedFetchWithFSAndWriter(ctx context.Context, root string, identity ToolchainIdentity, files fs.FS, writer AtomicFileWriter) (*Lock, error) {
+	if files == nil {
+		return nil, errors.New("dependency filesystem is required")
+	}
+	if writer == nil {
+		return nil, errors.New("locked dependency fetches require an atomic writable filesystem")
+	}
+
+	return openWithFilesystemOptions(ctx, root, false, true, true, identity, newRootFilesystemWithWriter(root, files, writer))
 }
 
 // SetGitCredentialProvider configures credentials for HTTPS Git sources loaded by this lock.
@@ -199,21 +237,19 @@ func (lock *Lock) SetCacheDirectory(directory string) error {
 }
 
 func openLockedFetchWithFilesystem(ctx context.Context, root string, identity ToolchainIdentity, files *rootFilesystem) (*Lock, error) {
-	lock, err := openWithFilesystem(ctx, root, false, identity, files)
-	if err != nil {
-		return nil, err
-	}
-	lock.fetchLocked = true
-
-	return lock, nil
+	return openWithFilesystemOptions(ctx, root, false, true, true, identity, files)
 }
 
 func openWithFilesystem(ctx context.Context, root string, update bool, identity ToolchainIdentity, files *rootFilesystem) (*Lock, error) {
+	return openWithFilesystemOptions(ctx, root, update, false, true, identity, files)
+}
+
+func openWithFilesystemOptions(ctx context.Context, root string, update, fetchLocked, loadExisting bool, identity ToolchainIdentity, files *rootFilesystem) (*Lock, error) {
 	if ctx == nil {
 		return nil, errors.New("dependency context is required")
 	}
 	lock := &Lock{
-		ctx: ctx, root: root, update: update, identity: identity,
+		ctx: ctx, root: root, update: update, fetchLocked: fetchLocked, identity: identity,
 		manifests: make(map[string]string), schemas: make(map[string]string), charts: make(map[string]string), chartDependencies: make(map[string]map[string]chartDependencyLock), repositoryIndexes: make(map[string][]byte),
 		ociCharts: make(map[string]map[string]ociChartLock), gitSources: make(map[string]gitSourceLock),
 		fetched: make(map[string][]byte), filesystem: files, remoteFetcher: fetchRemote, gitFetcher: fetchGitTree, ociChartFetcher: fetchOCIChart,
@@ -228,10 +264,14 @@ func openWithFilesystem(ctx context.Context, root string, update bool, identity 
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("dependency lock must be a regular file")
 	}
+	if !loadExisting {
+		return lock, nil
+	}
 	data, err := files.readLimitedFile("mcl.lock", maxRemoteManifestSize)
 	if err != nil {
 		return nil, fmt.Errorf("read dependency lock: %w", err)
 	}
+	lock.lockFileRead = true
 	var content lockFile
 	if err := json.Unmarshal(data, &content, json.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("decode dependency lock: %w", err)
@@ -367,7 +407,7 @@ func (lock *Lock) ResolveChartDependency(repository, name, version string) (stri
 	}
 	indexData, found := lock.repositoryIndexes[indexURL]
 	if !found {
-		indexData, err = fetchRemote(lock.ctx, indexURL, "chart-index")
+		indexData, err = lock.remoteFetcher(lock.ctx, indexURL, "chart-index")
 		if err != nil {
 			return "", nil, fmt.Errorf("fetch Helm Chart repository index: %w", err)
 		}
@@ -631,7 +671,7 @@ func (lock *Lock) loadRemote(source, category string, entries map[string]string)
 		if data, exists := lock.fetched[key]; exists {
 			return data, nil
 		}
-		data, err := fetchRemote(lock.ctx, source, category)
+		data, err := lock.remoteFetcher(lock.ctx, source, category)
 		if err != nil {
 			return nil, err
 		}
@@ -692,6 +732,9 @@ func (identity ToolchainIdentity) lock() toolchainLock {
 func (lock *Lock) IsUpdate() bool { return lock.update }
 
 func (lock *Lock) IsLockedFetch() bool { return lock.fetchLocked }
+
+// LockFileRead reports whether an existing mcl.lock file was read when opening this lock.
+func (lock *Lock) LockFileRead() bool { return lock.lockFileRead }
 
 func (lock *Lock) cachePath(digest string) string {
 	if lock.cacheFilesystem != nil {

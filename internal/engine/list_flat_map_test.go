@@ -19,13 +19,14 @@ let empty: List<Int> = lists.flatMap(emptyValues, fn(value) => [value])
 emit each expanded
 emit each empty
 `
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
-		t.Fatalf("EvaluateSource() error = %v", err)
+		t.Fatalf("Evaluate() error = %v", err)
 	}
+	bundle := evaluated.Bundle
 	want := []string{"1", "11", "2", "12"}
 	if len(bundle.Artifacts) != len(want) {
-		t.Fatalf("EvaluateSource() emitted %d artifacts, want %d", len(bundle.Artifacts), len(want))
+		t.Fatalf("Evaluate() emitted %d artifacts, want %d", len(bundle.Artifacts), len(want))
 	}
 	for index, artifact := range bundle.Artifacts {
 		if artifact.Value.Kind != Integer || artifact.Value.Text != want[index] {
@@ -52,13 +53,14 @@ let output = node:
 emit settings
 emit output
 `
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want deferred List results to be flattened", err)
+		t.Fatalf("Evaluate() error = %v, want deferred List results to be flattened", err)
 	}
+	bundle := evaluated.Bundle
 	want := []string{"1", "11", "2", "12"}
 	if len(bundle.Artifacts) != 2 {
-		t.Fatalf("EvaluateSource() emitted %d artifacts, want settings and output", len(bundle.Artifacts))
+		t.Fatalf("Evaluate() emitted %d artifacts, want settings and output", len(bundle.Artifacts))
 	}
 	output := bundle.Artifacts[1].Value
 	if output.Kind == Node && output.Base != nil {
@@ -93,8 +95,8 @@ let values: List<Int> = [1]
 let expanded = lists.flatMap(values, scalar)
 emit each expanded
 `
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source); err == nil || !strings.Contains(err.Error(), "flatMap transform must return a List") {
-		t.Fatalf("EvaluateSource() error = %v, want a flatMap List return-type diagnostic", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err == nil || !strings.Contains(err.Error(), "flatMap transform must return a List") {
+		t.Fatalf("Evaluate() error = %v, want a flatMap List return-type diagnostic", err)
 	}
 }
 
@@ -108,8 +110,8 @@ let values: List<Int> = [1]
 let expanded = lists.flatMap(values, scalar)
 emit each expanded
 `
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source); err == nil || !strings.Contains(err.Error(), "flatMap transform for item 0 returned Int, expected a List") {
-		t.Fatalf("EvaluateSource() error = %v, want a runtime flatMap List diagnostic", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err == nil || !strings.Contains(err.Error(), "flatMap transform for item 0 returned Int, expected a List") {
+		t.Fatalf("Evaluate() error = %v, want a runtime flatMap List diagnostic", err)
 	}
 }
 
@@ -129,7 +131,7 @@ let expanded = lists.flatMap([1], scalar)
 emit settings
 emit expanded
 `
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source); err == nil || !strings.Contains(err.Error(), "flatMap transform for item 0 returned Int, expected a List") {
-		t.Fatalf("EvaluateSource() error = %v, want a deferred runtime flatMap List diagnostic", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err == nil || !strings.Contains(err.Error(), "flatMap transform for item 0 returned Int, expected a List") {
+		t.Fatalf("Evaluate() error = %v, want a deferred runtime flatMap List diagnostic", err)
 	}
 }

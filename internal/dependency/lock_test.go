@@ -825,3 +825,52 @@ func TestFailedUpdateKeepsExistingLock(t *testing.T) {
 		t.Fatal("failed dependency update changed the existing lock file")
 	}
 }
+
+func TestOpenUpdateDoesNotRetainStaleEntriesAndReportsLockFileRead(t *testing.T) {
+	t.Parallel()
+
+	identity := testToolchainIdentity()
+	staleURL := "https://example.test/stale.yaml"
+	freshURL := "https://example.test/fresh.yaml"
+	staleDigest := contentutil.SHA256([]byte("stale"))
+	freshDigest := contentutil.SHA256([]byte("fresh"))
+
+	files := &atomicMapFS{files: make(fstest.MapFS)}
+	initial, err := OpenUpdateWithFS(t.Context(), "/virtual/project", identity, files)
+	if err != nil {
+		t.Fatalf("OpenUpdateWithFS() error = %v", err)
+	}
+	if initial.LockFileRead() {
+		t.Fatal("LockFileRead() = true when mcl.lock did not exist")
+	}
+	initial.manifests[staleURL] = staleDigest
+	if err := initial.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	next, err := OpenUpdateWithFS(t.Context(), "/virtual/project", identity, files)
+	if err != nil {
+		t.Fatalf("second OpenUpdateWithFS() error = %v", err)
+	}
+	if next.LockFileRead() {
+		t.Fatal("OpenUpdateWithFS() should not load stale entries from existing mcl.lock")
+	}
+	next.manifests[freshURL] = freshDigest
+	if err := next.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	readOnly, err := OpenWithFS(t.Context(), "/virtual/project", false, identity, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !readOnly.LockFileRead() {
+		t.Fatal("LockFileRead() = false after mcl.lock existed")
+	}
+	if _, exists := readOnly.manifests[staleURL]; exists {
+		t.Fatalf("OpenUpdateWithFS() retained stale entry %q", staleURL)
+	}
+	if readOnly.manifests[freshURL] != freshDigest {
+		t.Fatalf("fresh entry = %q, want %q", readOnly.manifests[freshURL], freshDigest)
+	}
+}

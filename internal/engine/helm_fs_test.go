@@ -78,10 +78,11 @@ fn options() -> Map<String, Any> =
 fn chartResources() -> List<Map<String, Any>> = helm.render("chart", options())
 emit each chartResources()
 `
-	bundle, err := EvaluateProjectSourceContext(t.Context(), root, "main.mcl", source, files, nil)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: "main.mcl", FS: files, Source: new(source)}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	bundle := evaluated.Bundle
 	if len(bundle.Artifacts) != 1 || bundle.Artifacts[0].Value.Kind != Map {
 		t.Fatalf("rendered artifacts = %#v; want one resource Map", bundle.Artifacts)
 	}
@@ -294,7 +295,9 @@ let options =
 emit each resources
 `
 
-		return EvaluateProjectSourceContext(t.Context(), root, entryPath, source, files, nil)
+		evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: entryPath, FS: files, Source: new(source)}})
+
+		return evaluated.Bundle, err
 	}
 	for _, test := range []struct {
 		name      string

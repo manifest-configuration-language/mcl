@@ -20,9 +20,9 @@ func TestEqualityRejectsIncomparableValues(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), prelude+body)
+			_, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(prelude + body)}})
 			if err == nil || !strings.Contains(err.Error(), "cannot be compared") {
-				t.Fatalf("EvaluateSource() error = %v, want comparability error", err)
+				t.Fatalf("Evaluate() error = %v, want comparability error", err)
 			}
 		})
 	}
@@ -35,10 +35,11 @@ func TestEqualityKeepsComparableValues(t *testing.T) {
 emit holder
 emit {"nodes": holder == holder, "mixed": 1 == "1", "lists": [1, {"a": null}] == [1, {"a": null}]}
 `
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	bundle := evaluated.Bundle
 	out, err := Render(bundle)
 	if err != nil {
 		t.Fatal(err)

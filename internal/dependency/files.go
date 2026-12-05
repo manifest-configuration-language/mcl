@@ -32,10 +32,13 @@ func newOSRootFilesystem(root string) *rootFilesystem {
 }
 
 func newRootFilesystem(root string, files fs.FS) *rootFilesystem {
-	filesystem := &rootFilesystem{root: filepath.Clean(root), files: files}
-	filesystem.writer, _ = files.(AtomicFileWriter)
+	writer, _ := files.(AtomicFileWriter)
 
-	return filesystem
+	return newRootFilesystemWithWriter(root, files, writer)
+}
+
+func newRootFilesystemWithWriter(root string, files fs.FS, writer AtomicFileWriter) *rootFilesystem {
+	return &rootFilesystem{root: filepath.Clean(root), files: files, writer: writer}
 }
 
 func (filesystem *rootFilesystem) writeFileAtomic(name string, data []byte) error {

@@ -391,14 +391,25 @@ func newUpdateCommand() *cobra.Command {
 			if len(args) == 1 {
 				path = args[0]
 			}
+			operationFlags, _ := command.Flags().GetStringArray("operation")
+			operations := make([]mcl.Operation, 0, len(operationFlags))
+			for _, operation := range operationFlags {
+				operations = append(operations, mcl.Operation(operation))
+			}
 			parameters, sources, allowNondeterministicOutput, err := commandEvaluationInputs(command)
 			if err != nil {
 				return err
 			}
 
-			return mcl.UpdateFileWithParametersAndOptionsContext(command.Context(), path, parameters, commandEvaluationOptions(command, allowNondeterministicOutput, sources))
+			return mcl.UpdateLock(command.Context(), mcl.UpdateLockRequest{
+				Input:      mcl.FileInput{Path: path},
+				Operations: operations,
+				Parameters: parameters,
+				Options:    commandEvaluationOptions(command, allowNondeterministicOutput, sources),
+			})
 		},
 	}
+	command.Flags().StringArray("operation", nil, "lifecycle operation to update locks for; may be repeated (defaults to all operations)")
 	addEvaluationInputFlags(command)
 	addKubernetesVersionFlag(command)
 
@@ -415,15 +426,24 @@ func newFetchCommand() *cobra.Command {
 			if !locked {
 				return errors.New("fetch requires --locked")
 			}
+			operation, _ := command.Flags().GetString("operation")
 			parameters, sources, allowNondeterministicOutput, err := commandEvaluationInputs(command)
 			if err != nil {
 				return err
 			}
+			_, err = mcl.Evaluate(command.Context(), mcl.EvaluationRequest{
+				Input:          mcl.FileInput{Path: args[0]},
+				Operation:      mcl.Operation(operation),
+				Parameters:     parameters,
+				Options:        commandEvaluationOptions(command, allowNondeterministicOutput, sources),
+				DependencyMode: mcl.DependencyModeLockedFetch,
+			})
 
-			return mcl.FetchFileWithParametersAndOptionsContext(command.Context(), args[0], parameters, commandEvaluationOptions(command, allowNondeterministicOutput, sources))
+			return err
 		},
 	}
 	command.Flags().Bool("locked", false, "fetch only dependencies already recorded in mcl.lock")
+	command.Flags().String("operation", "", "lifecycle operation to evaluate while fetching")
 	addEvaluationInputFlags(command)
 	addKubernetesVersionFlag(command)
 
@@ -674,8 +694,8 @@ func diffCommand(ctx context.Context, beforePath, afterPath, operation string, p
 
 func checkCommand(ctx context.Context, path, operation string, parameters map[string]jsontext.Value, evaluationOptions mcl.EvaluationOptions) error {
 	_, err := (app.EvaluationService{}).Run(ctx, app.EvaluationRequest{
-		Input: app.FileEvaluationInput{Path: path}, Operation: app.EvaluationOperationCheck,
-		LifecycleOperation: operation, Parameters: parameters, Options: evaluationOptions,
+		Input: mcl.FileInput{Path: path}, Operation: app.EvaluationOperationCheck,
+		LifecycleOperation: mcl.Operation(operation), Parameters: parameters, Options: evaluationOptions,
 	})
 	if err != nil {
 		return err
@@ -686,8 +706,8 @@ func checkCommand(ctx context.Context, path, operation string, parameters map[st
 
 func evaluateBundle(ctx context.Context, path, operation string, parameters map[string]jsontext.Value, evaluationOptions mcl.EvaluationOptions) (mcl.Bundle, error) {
 	result, err := (app.EvaluationService{}).Run(ctx, app.EvaluationRequest{
-		Input: app.FileEvaluationInput{Path: path}, Operation: app.EvaluationOperationBundle,
-		LifecycleOperation: operation, Parameters: parameters, Options: evaluationOptions,
+		Input: mcl.FileInput{Path: path}, Operation: app.EvaluationOperationBundle,
+		LifecycleOperation: mcl.Operation(operation), Parameters: parameters, Options: evaluationOptions,
 	})
 	if err != nil {
 		return mcl.Bundle{}, err

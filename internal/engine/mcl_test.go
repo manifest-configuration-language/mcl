@@ -425,8 +425,8 @@ func TestMappedFunctionCanReadFieldsFromTypedMapParameters(t *testing.T) {
 		"    name: input.name\n" +
 		"let resources = lists.map(inputs, resource)\n" +
 		"emit each resources\n"
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source); err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want mapped resource generation to succeed", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err != nil {
+		t.Fatalf("Evaluate() error = %v, want mapped resource generation to succeed", err)
 	}
 }
 
@@ -445,13 +445,13 @@ func TestBuiltinKubernetesSchemaDiagnosticPointsToInvalidField(t *testing.T) {
 		"          - containerPort: \"8080\"\n" +
 		"emit pod\n"
 	path := filepath.Join(t.TempDir(), "main.mcl")
-	_, err := EvaluateSource(path, source)
+	_, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: path, Source: new(source)}})
 	if err == nil {
-		t.Fatal("EvaluateSource() succeeded, want a built-in Kubernetes schema error")
+		t.Fatal("Evaluate() succeeded, want a built-in Kubernetes schema error")
 	}
 	diagnostic, ok := errors.AsType[SourceDiagnosticError](err)
 	if !ok {
-		t.Fatalf("EvaluateSource() error = %T %v, want a source diagnostic", err, err)
+		t.Fatalf("Evaluate() error = %T %v, want a source diagnostic", err, err)
 	}
 	if diagnostic.Code != "MCL-K8S" || diagnostic.Path != path || source[diagnostic.Span.Start:diagnostic.Span.End] != "\"8080\"" {
 		t.Fatalf("diagnostic = %#v, source span = %q; want MCL-K8S at the invalid containerPort", diagnostic, source[diagnostic.Span.Start:diagnostic.Span.End])
@@ -538,10 +538,11 @@ let values: Map<String, Any> =
     defaults
 emit values
 `
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want a map overlay in an if branch to evaluate", err)
+		t.Fatalf("Evaluate() error = %v, want a map overlay in an if branch to evaluate", err)
 	}
+	bundle := evaluated.Bundle
 	output, err := Render(bundle)
 	if err != nil {
 		t.Fatalf("Render() error = %v, want a conditional map overlay to render", err)
@@ -564,12 +565,13 @@ let cloned = clone(original)
 emit original
 emit cloned
 `
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	bundle := evaluated.Bundle
 	if len(bundle.Artifacts) != 2 {
-		t.Fatalf("EvaluateSource() emitted %d artifacts; want original and clone", len(bundle.Artifacts))
+		t.Fatalf("Evaluate() emitted %d artifacts; want original and clone", len(bundle.Artifacts))
 	}
 	originalIdentity := bundle.Artifacts[0].Value.NodeID
 	clonedIdentity := bundle.Artifacts[1].Value.NodeID
@@ -646,10 +648,11 @@ func TestEvaluateFileImportsOnlyExplicitExports(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := "import \"./modules/defaults.mcl\" as shared\nlet container = shared.defaults with:\n  name: \"api\"\nemit container\n"
-	bundle, err := EvaluateSource(filepath.Join(root, "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "main.mcl"), Source: new(source)}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	bundle := evaluated.Bundle
 	output, err := Render(bundle)
 	if err != nil {
 		t.Fatal(err)
@@ -663,7 +666,7 @@ func TestEvaluateFileImportsOnlyExplicitExports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := EvaluateSource(filepath.Join(root, "private.mcl"), privateSource); err == nil {
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "private.mcl"), Source: new(privateSource)}}); err == nil {
 		t.Fatal("private module value was accessible; want an error")
 	}
 	if _, err := EvaluateAST(parsedModule); err == nil {
@@ -683,12 +686,13 @@ func TestEvaluateFileTextImportPreservesContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := "import text \"./_configs/settings.yaml\" as settings\nemit settings\n"
-	bundle, err := EvaluateSource(filepath.Join(root, "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "main.mcl"), Source: new(source)}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	bundle := evaluated.Bundle
 	if len(bundle.Artifacts) != 1 {
-		t.Fatalf("EvaluateSource() returned %d artifacts, want one", len(bundle.Artifacts))
+		t.Fatalf("Evaluate() returned %d artifacts, want one", len(bundle.Artifacts))
 	}
 	got := bundle.Artifacts[0].Value
 	if got.Kind != String {
@@ -708,14 +712,14 @@ func TestEvaluateFileRejectsImportCyclesAndPathEscapes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "b.mcl"), []byte("import \"./a.mcl\" as a\nexport let value = \"b\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := EvaluateFile(filepath.Join(root, "a.mcl")); err == nil || !strings.Contains(err.Error(), "cycle") {
-		t.Fatalf("EvaluateFile() error = %v, want an import cycle diagnostic", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "a.mcl")}}); err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("Evaluate() error = %v, want an import cycle diagnostic", err)
 	}
-	if _, err := EvaluateSource(filepath.Join(root, "main.mcl"), "import \"../outside.mcl\" as outside\n"); err == nil || !strings.Contains(err.Error(), "escapes") {
-		t.Fatalf("EvaluateSource() error = %v, want a path escape diagnostic", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "main.mcl"), Source: new("import \"../outside.mcl\" as outside\n")}}); err == nil || !strings.Contains(err.Error(), "escapes") {
+		t.Fatalf("Evaluate() error = %v, want a path escape diagnostic", err)
 	}
-	if _, err := EvaluateSource(filepath.Join(root, "main.mcl"), "import text \"../outside.txt\" as outside\n"); err == nil || !strings.Contains(err.Error(), "escapes") {
-		t.Fatalf("EvaluateSource() error = %v, want a text import path escape diagnostic", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "main.mcl"), Source: new("import text \"../outside.txt\" as outside\n")}}); err == nil || !strings.Contains(err.Error(), "escapes") {
+		t.Fatalf("Evaluate() error = %v, want a text import path escape diagnostic", err)
 	}
 }
 
@@ -725,8 +729,8 @@ func TestImportedModuleCannotEmit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "library.mcl"), []byte("let value = \"hidden output\"\nemit value\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := EvaluateSource(filepath.Join(root, "main.mcl"), "import \"./library.mcl\" as library\nemit library.value\n"); err == nil || !strings.Contains(err.Error(), "cannot emit") {
-		t.Fatalf("EvaluateSource() error = %v, want imported emit diagnostic", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "main.mcl"), Source: new("import \"./library.mcl\" as library\nemit library.value\n")}}); err == nil || !strings.Contains(err.Error(), "cannot emit") {
+		t.Fatalf("Evaluate() error = %v, want imported emit diagnostic", err)
 	}
 }
 
@@ -738,8 +742,8 @@ func TestImportedModuleCannotValidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := "import \"./library.mcl\" as library\n"
-	if _, err := EvaluateSource(filepath.Join(root, "main.mcl"), source); err == nil {
-		t.Fatal("EvaluateSource() succeeded after silently dropping imported validation")
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "main.mcl"), Source: new(source)}}); err == nil {
+		t.Fatal("Evaluate() succeeded after silently dropping imported validation")
 	}
 }
 
@@ -747,12 +751,13 @@ func TestEmitEachExpandsListsAndKubernetesValidationRejectsListArtifacts(t *test
 	t.Parallel()
 	root := t.TempDir()
 	listSource := "let values =\n  - \"one\"\n  - \"two\"\nemit each values\n"
-	bundle, err := EvaluateSource(filepath.Join(root, "each.mcl"), listSource)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "each.mcl"), Source: new(listSource)}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	bundle := evaluated.Bundle
 	if len(bundle.Artifacts) != 2 {
-		t.Fatalf("EvaluateSource() artifacts = %d, want 2", len(bundle.Artifacts))
+		t.Fatalf("Evaluate() artifacts = %d, want 2", len(bundle.Artifacts))
 	}
 	output, err := Render(bundle)
 	if err != nil {
@@ -762,11 +767,11 @@ func TestEmitEachExpandsListsAndKubernetesValidationRejectsListArtifacts(t *test
 		t.Fatalf("Render() emitted %d YAML documents, want 2:\n%s", strings.Count(string(output), "---")+1, output)
 	}
 
-	ordinaryList, err := EvaluateSource(filepath.Join(root, "list.mcl"), "let values =\n  - \"one\"\n  - \"two\"\nemit values\n")
+	ordinaryListResult, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "list.mcl"), Source: new("let values =\n  - \"one\"\n  - \"two\"\nemit values\n")}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateBundleOutput(ordinaryList); err == nil || !strings.Contains(err.Error(), "emit each") {
+	if err := ValidateBundleOutput(ordinaryListResult.Bundle); err == nil || !strings.Contains(err.Error(), "emit each") {
 		t.Fatalf("ValidateBundleOutput() error = %v, want emit each guidance", err)
 	}
 }
@@ -781,8 +786,8 @@ rule matches(value: String):
 emit config
 validate "api" using matches
 `
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source); err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want deferred reference comparison to pass", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err != nil {
+		t.Fatalf("Evaluate() error = %v, want deferred reference comparison to pass", err)
 	}
 }
 
@@ -872,10 +877,11 @@ emit single
 emit itemCount
 emit called
 `
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want deferred expressions to resolve: %v", err, err)
+		t.Fatalf("Evaluate() error = %v, want deferred expressions to resolve: %v", err, err)
 	}
+	bundle := evaluated.Bundle
 	output, err := Render(bundle)
 	if err != nil {
 		t.Fatal(err)
@@ -912,10 +918,11 @@ emit len(copied)
 emit merged
 emit removed
 `
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want deferred references in composite expressions to resolve", err)
+		t.Fatalf("Evaluate() error = %v, want deferred references in composite expressions to resolve", err)
 	}
+	bundle := evaluated.Bundle
 	output, err := Render(bundle)
 	if err != nil {
 		t.Fatal(err)
@@ -940,10 +947,11 @@ let labels =
 emit target
 emit labels
 `
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want deferred key to resolve: %v", err, err)
+		t.Fatalf("Evaluate() error = %v, want deferred key to resolve: %v", err, err)
 	}
+	bundle := evaluated.Bundle
 	output, err := Render(bundle)
 	if err != nil {
 		t.Fatal(err)
@@ -960,8 +968,8 @@ let labels =
 emit target
 emit labels
 `
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), duplicateSource); err == nil || !strings.Contains(err.Error(), "duplicate key") {
-		t.Fatalf("EvaluateSource() error = %v, want duplicate key diagnostic", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(duplicateSource)}}); err == nil || !strings.Contains(err.Error(), "duplicate key") {
+		t.Fatalf("Evaluate() error = %v, want duplicate key diagnostic", err)
 	}
 }
 
@@ -1005,10 +1013,11 @@ emit deferredConditional
 emit deferredBinary
 emit deferredKey
 `
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want deferred lexical scopes to resolve: %v", err, err)
+		t.Fatalf("Evaluate() error = %v, want deferred lexical scopes to resolve: %v", err, err)
 	}
+	bundle := evaluated.Bundle
 	output, err := Render(bundle)
 	if err != nil {
 		t.Fatalf("Render() error = %v", err)
@@ -1061,8 +1070,8 @@ func TestKnownKubernetesKindWithUnknownVersionRequiresSchema(t *testing.T) {
     name: "sample"
 emit resource
 `
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source); err == nil || !strings.Contains(err.Error(), "no schema is registered") {
-		t.Fatalf("EvaluateSource() error = %v, want unsupported GVK schema diagnostic", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err == nil || !strings.Contains(err.Error(), "no schema is registered") {
+		t.Fatalf("Evaluate() error = %v, want unsupported GVK schema diagnostic", err)
 	}
 }
 
@@ -1075,8 +1084,8 @@ func TestUnknownKubernetesResourceWithoutSchemaFailsValidation(t *testing.T) {
     name: "sample"
 emit resource
 `
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source); err == nil || !strings.Contains(err.Error(), "no schema is registered") {
-		t.Fatalf("EvaluateSource() error = %v, want unknown GVK schema diagnostic", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err == nil || !strings.Contains(err.Error(), "no schema is registered") {
+		t.Fatalf("Evaluate() error = %v, want unknown GVK schema diagnostic", err)
 	}
 }
 
@@ -1124,8 +1133,8 @@ let resource =
 emit crd
 emit resource
 `
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source); err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want the in-bundle CRD schema to validate its resource", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err != nil {
+		t.Fatalf("Evaluate() error = %v, want the in-bundle CRD schema to validate its resource", err)
 	}
 }
 
@@ -1217,10 +1226,11 @@ let result =
   fnvMapKeysAreDeterministic: orderedFNVHash == reorderedFNVHash
 emit result
 `
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	bundle := evaluated.Bundle
 	output, err := Render(bundle)
 	if err != nil {
 		t.Fatal(err)
@@ -1240,8 +1250,8 @@ func TestCryptoSHA256RejectsInvalidHexLength(t *testing.T) {
 			source := `import "std:crypto" as crypto
 emit crypto.sha256("value", ` + hexLength + `)
 `
-			if _, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source); err == nil || !strings.Contains(err.Error(), "crypto.sha256 hexLength") {
-				t.Fatalf("EvaluateSource() error = %v, want invalid hexLength diagnostic", err)
+			if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err == nil || !strings.Contains(err.Error(), "crypto.sha256 hexLength") {
+				t.Fatalf("Evaluate() error = %v, want invalid hexLength diagnostic", err)
 			}
 		})
 	}
@@ -1260,10 +1270,11 @@ let firstEncoded = json.encode(first)
 let secondEncoded = json.encode(second)
 emit firstEncoded == secondEncoded
 `
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	bundle := evaluated.Bundle
 	if len(bundle.Artifacts) != 1 || bundle.Artifacts[0].Value.Kind != Bool || !bundle.Artifacts[0].Value.Bool {
 		t.Fatalf("json.encode result = %#v, want true", bundle.Artifacts)
 	}
@@ -1295,10 +1306,11 @@ emit total
 	if !known || len(resolved.Parameters) != 3 {
 		t.Fatalf("resolved function type = %#v, want three parameters", resolved)
 	}
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want a three-argument function type: %v", err, err)
+		t.Fatalf("Evaluate() error = %v, want a three-argument function type: %v", err, err)
 	}
+	bundle := evaluated.Bundle
 	output, err := Render(bundle)
 	if err != nil {
 		t.Fatal(err)
@@ -1308,8 +1320,8 @@ emit total
 	}
 
 	wrongArity := strings.Replace(source, `callback(2, "api", true)`, `callback(2, "api")`, 1)
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "wrong-arity.mcl"), wrongArity); err == nil {
-		t.Fatal("EvaluateSource() succeeded for a call with too few function arguments")
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "wrong-arity.mcl"), Source: new(wrongArity)}}); err == nil {
+		t.Fatal("Evaluate() succeeded for a call with too few function arguments")
 	}
 }
 
@@ -1317,16 +1329,16 @@ func TestValidateEachRequiresMatchesUnlessZeroIsExplicit(t *testing.T) {
 	t.Parallel()
 	rule := "type IntMap = Map<String, Int>\nrule selected(value: Map<String, Int>):\n  require true\n"
 	noMatches := rule + "emit \"ready\"\nvalidate each descendants(output, IntMap) using selected\n"
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "no-matches.mcl"), noMatches); err == nil || !strings.Contains(err.Error(), "fewer than the required 1") {
-		t.Fatalf("EvaluateSource() error = %v, want zero matches to fail by default", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "no-matches.mcl"), Source: new(noMatches)}}); err == nil || !strings.Contains(err.Error(), "fewer than the required 1") {
+		t.Fatalf("Evaluate() error = %v, want zero matches to fail by default", err)
 	}
 	allowEmpty := rule + "emit \"ready\"\nvalidate each descendants(output, IntMap, minMatches = 0) using selected\n"
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "allow-empty.mcl"), allowEmpty); err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want explicit minMatches = 0 to allow an empty selection", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "allow-empty.mcl"), Source: new(allowEmpty)}}); err != nil {
+		t.Fatalf("Evaluate() error = %v, want explicit minMatches = 0 to allow an empty selection", err)
 	}
 	oneMatch := rule + "let resource =\n  count: 1\nemit resource\nvalidate each descendants(output, IntMap) using selected\n"
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "one-match.mcl"), oneMatch); err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want one match to pass", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "one-match.mcl"), Source: new(oneMatch)}}); err != nil {
+		t.Fatalf("Evaluate() error = %v, want one match to pass", err)
 	}
 }
 
@@ -1363,10 +1375,11 @@ let overrides =
 let result = mergeByKey(base, overrides, "name")
 emit each result
 `
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	bundle := evaluated.Bundle
 	output, err := Render(bundle)
 	if err != nil {
 		t.Fatal(err)
@@ -1758,8 +1771,8 @@ func TestKeyOfReportsMissingKeys(t *testing.T) {
 let key = keyOf(config.data, "MISSING")
 emit key
 `
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source); err == nil || !strings.Contains(err.Error(), "available keys: MODE") {
-		t.Fatalf("EvaluateSource() error = %v, want available-key diagnostics", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err == nil || !strings.Contains(err.Error(), "available keys: MODE") {
+		t.Fatalf("Evaluate() error = %v, want available-key diagnostics", err)
 	}
 }
 
@@ -1771,10 +1784,11 @@ func TestUnionRemovesDuplicatesFromBothLists(t *testing.T) {
 let result = union(repeated, repeated)
 emit each result
 `
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	bundle := evaluated.Bundle
 	output, err := Render(bundle)
 	if err != nil {
 		t.Fatal(err)
@@ -1792,8 +1806,8 @@ func TestMergeByKeyRejectsDuplicateKeys(t *testing.T) {
 let result = mergeByKey(base, [], "name")
 emit result
 `
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source); err == nil || !strings.Contains(err.Error(), "duplicate value") {
-		t.Fatalf("EvaluateSource() error = %v, want duplicate merge key diagnostic", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err == nil || !strings.Contains(err.Error(), "duplicate value") {
+		t.Fatalf("Evaluate() error = %v, want duplicate merge key diagnostic", err)
 	}
 }
 
@@ -1811,8 +1825,8 @@ let services: List<Service> =
       - "serve"
 emit services
 `
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source); err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want a local record alias in a list literal to resolve", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err != nil {
+		t.Fatalf("Evaluate() error = %v, want a local record alias in a list literal to resolve", err)
 	}
 }
 
@@ -1847,8 +1861,8 @@ export type Configuration =
 	if err := os.WriteFile(filepath.Join(root, "config.mcl"), []byte(configSource), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := EvaluateSource(filepath.Join(root, "main.mcl"), source); err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want nested imported aliases in function bodies", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "main.mcl"), Source: new(source)}}); err != nil {
+		t.Fatalf("Evaluate() error = %v, want nested imported aliases in function bodies", err)
 	}
 }
 
@@ -1872,12 +1886,13 @@ type Item =
   name: Int
 emit library.names()
 `
-	bundle, err := EvaluateSource(filepath.Join(root, "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "main.mcl"), Source: new(source)}})
 	if err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want the callback to use its defining module's private Item", err)
+		t.Fatalf("Evaluate() error = %v, want the callback to use its defining module's private Item", err)
 	}
+	bundle := evaluated.Bundle
 	if len(bundle.Artifacts) != 1 || bundle.Artifacts[0].Value.Kind != List || len(bundle.Artifacts[0].Value.List) != 1 {
-		t.Fatalf("EvaluateSource() artifacts = %#v, want one returned record", bundle.Artifacts)
+		t.Fatalf("Evaluate() artifacts = %#v, want one returned record", bundle.Artifacts)
 	}
 }
 
@@ -1917,8 +1932,8 @@ export fn schedule(settings: config.Settings) -> Map<String, Any> = node:
 import "./right.mcl" as right
 emit true
 `
-	if _, err := EvaluateSource(filepath.Join(root, "main.mcl"), source); err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want shared dependency scopes to survive the module cache", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "main.mcl"), Source: new(source)}}); err != nil {
+		t.Fatalf("Evaluate() error = %v, want shared dependency scopes to survive the module cache", err)
 	}
 }
 
@@ -1951,12 +1966,13 @@ export let loaded = true
 import "./right.mcl" as right
 emit left.names()
 `
-	bundle, err := EvaluateSource(filepath.Join(root, "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "main.mcl"), Source: new(source)}})
 	if err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want the cached import to preserve its private alias scope", err)
+		t.Fatalf("Evaluate() error = %v, want the cached import to preserve its private alias scope", err)
 	}
+	bundle := evaluated.Bundle
 	if len(bundle.Artifacts) != 1 || bundle.Artifacts[0].Value.Kind != List || len(bundle.Artifacts[0].Value.List) != 1 {
-		t.Fatalf("EvaluateSource() artifacts = %#v, want one private-alias record", bundle.Artifacts)
+		t.Fatalf("Evaluate() artifacts = %#v, want one private-alias record", bundle.Artifacts)
 	}
 }
 
@@ -1979,12 +1995,13 @@ let populated: config.Database =
 emit databaseResource(empty)
 emit databaseResource(populated)
 `
-	bundle, err := EvaluateSource(filepath.Join(root, "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "main.mcl"), Source: new(source)}})
 	if err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want an optional List<Map<String, String>> to coalesce with an empty list in a map body", err)
+		t.Fatalf("Evaluate() error = %v, want an optional List<Map<String, String>> to coalesce with an empty list in a map body", err)
 	}
+	bundle := evaluated.Bundle
 	if len(bundle.Artifacts) != 2 {
-		t.Fatalf("EvaluateSource() artifacts = %#v, want empty-fallback and present-list Maps", bundle.Artifacts)
+		t.Fatalf("Evaluate() artifacts = %#v, want empty-fallback and present-list Maps", bundle.Artifacts)
 	}
 	for index, expectedLength := range []int{0, 1} {
 		value := bundle.Artifacts[index].Value

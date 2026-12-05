@@ -50,10 +50,11 @@ emit { values: repeated }
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			path := filepath.Join(t.TempDir(), "main.mcl")
-			bundle, err := EvaluateSource(path, tc.source)
+			evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: path, Source: new(tc.source)}})
 			if err != nil {
-				t.Fatalf("EvaluateSource() error = %v", err)
+				t.Fatalf("Evaluate() error = %v", err)
 			}
+			bundle := evaluated.Bundle
 
 			// Exact outputs within a sufficient budget are never truncated.
 			fullYAML, err := NewBundleOutputPlan(bundle).RenderPhase(phaseMain)
@@ -126,9 +127,9 @@ emit len(second)
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			path := filepath.Join(t.TempDir(), "main.mcl")
-			_, err := EvaluateSource(path, source)
+			_, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: path, Source: new(source)}})
 			if err == nil || !strings.Contains(err.Error(), "String") {
-				t.Fatalf("EvaluateSource() error = %v, want String size limit", err)
+				t.Fatalf("Evaluate() error = %v, want String size limit", err)
 			}
 			if diagnostic, ok := SourceDiagnosticFromError(err); !ok || diagnostic.Path != path {
 				t.Fatalf("SourceDiagnosticFromError(%v) = (%+v, %v), want path %q", err, diagnostic, ok, path)

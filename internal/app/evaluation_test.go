@@ -24,8 +24,8 @@ const evaluationTestSource = `emit node:
 func TestEvaluationServiceOperationOutputs(t *testing.T) {
 	service := EvaluationService{}
 	request := EvaluationRequest{
-		Input: ProjectSourceInput{
-			ProjectRoot: "/mcl-project", Entrypoint: "main.mcl", Source: evaluationTestSource, Files: fstest.MapFS{},
+		Input: mcl.ProjectInput{
+			ProjectRoot: "/mcl-project", Entrypoint: "main.mcl", Source: new(evaluationTestSource), FS: fstest.MapFS{},
 		},
 	}
 
@@ -73,8 +73,8 @@ func TestEvaluationServiceHonorsCallerCancellation(t *testing.T) {
 	cancel()
 	_, err := (EvaluationService{}).Run(ctx, EvaluationRequest{
 		Operation: EvaluationOperationEvaluate,
-		Input: ProjectSourceInput{
-			ProjectRoot: "/mcl-project", Entrypoint: "main.mcl", Source: evaluationTestSource, Files: fstest.MapFS{},
+		Input: mcl.ProjectInput{
+			ProjectRoot: "/mcl-project", Entrypoint: "main.mcl", Source: new(evaluationTestSource), FS: fstest.MapFS{},
 		},
 	})
 	if !errors.Is(err, context.Canceled) {
@@ -88,12 +88,34 @@ func TestEvaluationServiceSupportsSavedFileInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := (EvaluationService{}).Run(t.Context(), EvaluationRequest{
-		Input: FileEvaluationInput{Path: path}, Operation: EvaluationOperationBundle,
+		Input: mcl.FileInput{Path: path}, Operation: EvaluationOperationBundle,
 	})
 	if err != nil {
 		t.Fatalf("Run(file input) error = %v", err)
 	}
 	if len(result.Bundle.Artifacts) != 1 || len(result.Output) != 0 {
 		t.Fatalf("Run(file input) = (%d artifacts, %d output bytes), want (1, 0)", len(result.Bundle.Artifacts), len(result.Output))
+	}
+}
+
+func TestEvaluationServiceSupportsOptionsAndLifecycleOperationOnProjectInput(t *testing.T) {
+	t.Parallel()
+
+	source := `let hook = lifecycle.attach({apiVersion: "v1", kind: "ConfigMap", metadata: {name: "sample"}}, ["before.delete"], 0, false, [])
+emit hook
+`
+	result, err := (EvaluationService{}).Run(t.Context(), EvaluationRequest{
+		Input: mcl.ProjectInput{
+			ProjectRoot: "/mcl-project", Entrypoint: "main.mcl", Source: new(source), FS: fstest.MapFS{},
+		},
+		Operation:          EvaluationOperationEvaluate,
+		LifecycleOperation: mcl.OperationDelete,
+		Options:            mcl.EvaluationOptions{KubernetesVersion: "v1.36.4"},
+	})
+	if err != nil {
+		t.Fatalf("Run(project input with lifecycle operation) error = %v", err)
+	}
+	if len(result.Files) == 0 {
+		t.Fatal("Run(project input with lifecycle operation) returned no rendered operation files")
 	}
 }

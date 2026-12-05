@@ -163,10 +163,11 @@ let settings: config.Settings =
   apiServer: "api.example.test"
 emit values(settings)
 `
-	bundle, err := EvaluateProjectSourceContext(t.Context(), "/virtual-project", "main.mcl", source, files, nil)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: "/virtual-project", Entrypoint: "main.mcl", FS: files, Source: new(source)}})
 	if err != nil {
-		t.Fatalf("EvaluateProjectSourceContext() error = %v", err)
+		t.Fatalf("Evaluate() error = %v", err)
 	}
+	bundle := evaluated.Bundle
 	if len(bundle.Artifacts) != 1 || bundle.Artifacts[0].Value.Kind != Map {
 		t.Fatalf("bundle artifacts = %#v, want one Map", bundle.Artifacts)
 	}
@@ -470,7 +471,7 @@ func TestTypedEvaluatorSupportsImportedEmptyListInRecord(t *testing.T) {
 		"chart.mcl": &fstest.MapFile{Data: []byte("export let apiVersions: List<String> = []\n")},
 	}
 	source := "import \"./chart.mcl\" as chart\nlet options =\n  apiVersions: chart.apiVersions\nemit options.apiVersions\n"
-	if _, err := EvaluateProjectSourceContext(t.Context(), "/virtual-project", "main.mcl", source, files, nil); err != nil {
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: "/virtual-project", Entrypoint: "main.mcl", FS: files, Source: new(source)}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -482,7 +483,7 @@ func TestTypedEvaluatorSupportsImportedEmptyMapInRecord(t *testing.T) {
 		"chart.mcl": &fstest.MapFile{Data: []byte("export let selector: Map<String, Any> = {}\n")},
 	}
 	source := "import \"./chart.mcl\" as chart\nlet options =\n  selector: chart.selector\nemit options.selector\n"
-	if _, err := EvaluateProjectSourceContext(t.Context(), "/virtual-project", "main.mcl", source, files, nil); err != nil {
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: "/virtual-project", Entrypoint: "main.mcl", FS: files, Source: new(source)}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -508,12 +509,12 @@ fn newNodeConfig() -> NodeConfig = node:
 emit config
 emit newNodeConfig()
 `
-	if _, err := EvaluateSource("main.mcl", source); err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want empty nodeConfig collections to inherit their declared field types", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: "main.mcl", Source: new(source)}}); err != nil {
+		t.Fatalf("Evaluate() error = %v, want empty nodeConfig collections to inherit their declared field types", err)
 	}
 	invalidSource := strings.Replace(source, "nodeSelector: {}", "nodeSelector: {worker: 1}", 1)
-	if _, err := EvaluateSource("invalid.mcl", invalidSource); err == nil {
-		t.Fatal("EvaluateSource() accepted a nonempty field with a value incompatible with its declared type")
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: "invalid.mcl", Source: new(invalidSource)}}); err == nil {
+		t.Fatal("Evaluate() accepted a nonempty field with a value incompatible with its declared type")
 	}
 }
 
@@ -635,20 +636,20 @@ let pod = node:
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := EvaluateSourceContext(t.Context(), "main.mcl", test.source)
+			_, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: "main.mcl", Source: new(test.source)}})
 			if !test.wantErr {
 				if err != nil {
-					t.Fatalf("EvaluateSourceContext() error = %v, want valid Pod", err)
+					t.Fatalf("Evaluate() error = %v, want valid Pod", err)
 				}
 
 				return
 			}
 			if err == nil {
-				t.Fatal("EvaluateSourceContext() succeeded, want a built-in Kubernetes schema diagnostic")
+				t.Fatal("Evaluate() succeeded, want a built-in Kubernetes schema diagnostic")
 			}
 			diagnostic, ok := errors.AsType[SourceDiagnosticError](err)
 			if !ok {
-				t.Fatalf("EvaluateSourceContext() error = %T %v, want a source diagnostic", err, err)
+				t.Fatalf("Evaluate() error = %T %v, want a source diagnostic", err, err)
 			}
 			if diagnostic.Code != "MCL-K8S" || !strings.Contains(diagnostic.Message, test.wantDetail) || test.source[diagnostic.Span.Start:diagnostic.Span.End] != test.wantSpan {
 				t.Fatalf("diagnostic = %#v, source span = %q; want MCL-K8S message containing %q at %q", diagnostic, test.source[diagnostic.Span.Start:diagnostic.Span.End], test.wantDetail, test.wantSpan)
@@ -666,10 +667,11 @@ func TestFunctionLocalBindingsAreAvailableDuringTypedLowering(t *testing.T) {
 
 emit doublePlusOne(3)
 `
-	bundle, err := EvaluateSource("main.mcl", source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: "main.mcl", Source: new(source)}})
 	if err != nil {
-		t.Fatalf("EvaluateSource() error = %v, want function-local bindings to be available while lowering expressions", err)
+		t.Fatalf("Evaluate() error = %v, want function-local bindings to be available while lowering expressions", err)
 	}
+	bundle := evaluated.Bundle
 	output, err := Render(bundle)
 	if err != nil {
 		t.Fatal(err)
@@ -692,10 +694,11 @@ export fn read() -> String:
 	const source = `import "./lib.mcl" as lib
 emit lib.read()
 `
-	bundle, err := EvaluateProjectSourceContext(t.Context(), "/virtual-project", "main.mcl", source, files, nil)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: "/virtual-project", Entrypoint: "main.mcl", FS: files, Source: new(source)}})
 	if err != nil {
-		t.Fatalf("EvaluateProjectSourceContext() error = %v, want imported local annotations to use their defining type scope", err)
+		t.Fatalf("Evaluate() error = %v, want imported local annotations to use their defining type scope", err)
 	}
+	bundle := evaluated.Bundle
 	output, err := Render(bundle)
 	if err != nil {
 		t.Fatal(err)
@@ -737,9 +740,9 @@ func TestTypePrimitiveMapWithDynamicKeysFallbackBoundaries(t *testing.T) {
 func TestTypePrimitiveMapWithConstantDynamicKeyPreservesDuplicateDiagnostic(t *testing.T) {
 	t.Parallel()
 
-	_, err := EvaluateSource("main.mcl", "let value =\n  key(\"name\"): \"api\"\n  name: \"worker\"\nemit value\n")
+	_, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: "main.mcl", Source: new("let value =\n  key(\"name\"): \"api\"\n  name: \"worker\"\nemit value\n")}})
 	if err == nil || !strings.Contains(err.Error(), `duplicate key "name" after dynamic key evaluation`) {
-		t.Fatalf("EvaluateSource() error = %v, want duplicate dynamic key diagnostic", err)
+		t.Fatalf("Evaluate() error = %v, want duplicate dynamic key diagnostic", err)
 	}
 }
 
@@ -852,10 +855,11 @@ func TestEvaluateConditionalListWithEmptyBranch(t *testing.T) {
 				"let secret = node:\n  apiVersion: \"v1\"\n  kind: \"Secret\"\n  metadata:\n    name: \"cloudflare-origin-cert\"\n" +
 				"let extraResources =\n  if profile.cloudflareOriginCert:\n" + test.thenBranch + "\n  else:\n" + test.elseBranch + "\n" +
 				"emit each extraResources\n"
-			bundle, err := EvaluateSourceContext(t.Context(), "main.mcl", source)
+			evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: "main.mcl", Source: new(source)}})
 			if err != nil {
 				t.Fatal(err)
 			}
+			bundle := evaluated.Bundle
 			if got := len(bundle.Artifacts); got != test.wantEmitted {
 				t.Fatalf("conditional resource count = %d, want %d", got, test.wantEmitted)
 			}

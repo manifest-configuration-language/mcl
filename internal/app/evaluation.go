@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
-	"io/fs"
 	"time"
 
 	"github.com/manifest-configuration-language/mcl/pkg/mcl"
@@ -20,41 +19,21 @@ const (
 	EvaluationOperationBundle
 )
 
-// EvaluationInput identifies a saved MCL file or an in-memory project source.
-type EvaluationInput interface {
-	appEvaluationInput()
-}
-
-// FileEvaluationInput evaluates a saved MCL file.
-type FileEvaluationInput struct {
-	Path string
-}
-
-func (FileEvaluationInput) appEvaluationInput() {}
-
-// ProjectSourceInput evaluates source against an injected project filesystem.
-type ProjectSourceInput struct {
-	ProjectRoot string
-	Entrypoint  string
-	Source      string
-	Files       fs.FS
-}
-
-func (ProjectSourceInput) appEvaluationInput() {}
-
 // EvaluationRequest supplies the input and output requirements for one application operation.
 type EvaluationRequest struct {
-	Input              EvaluationInput
+	Input              mcl.EvaluationInput
 	Operation          EvaluationOperation
 	Phase              string
-	LifecycleOperation string
+	LifecycleOperation mcl.Operation
 	Parameters         map[string]jsontext.Value
 	Options            mcl.EvaluationOptions
+	DependencyMode     mcl.DependencyMode
 }
 
 // EvaluationResult contains the evaluated bundle and the requested rendering.
 type EvaluationResult struct {
 	Bundle    mcl.Bundle
+	ReadFiles []string
 	Output    []byte
 	Files     []mcl.RenderedFile
 	SourceMap mcl.ManifestSourceMap
@@ -84,31 +63,37 @@ func (service EvaluationService) Run(ctx context.Context, request EvaluationRequ
 		defer cancel()
 	}
 
-	bundle, err := evaluateInput(ctx, request)
+	evaluation, err := mcl.Evaluate(ctx, mcl.EvaluationRequest{
+		Input:          request.Input,
+		Operation:      request.LifecycleOperation,
+		Parameters:     request.Parameters,
+		Options:        request.Options,
+		DependencyMode: request.DependencyMode,
+	})
 	if err != nil {
-		return EvaluationResult{}, err
+		return EvaluationResult{ReadFiles: evaluation.ReadFiles}, err
 	}
-	result := EvaluationResult{Bundle: bundle}
+	result := EvaluationResult{
+		Bundle:    evaluation.Bundle,
+		ReadFiles: evaluation.ReadFiles,
+	}
 	if request.Operation == EvaluationOperationCheck || request.Operation == EvaluationOperationRender {
-		if err := mcl.ValidateBundleOutput(bundle); err != nil {
+		if err := mcl.ValidateBundleOutput(evaluation.Bundle); err != nil {
 			return EvaluationResult{}, err
 		}
 	}
-	if request.Operation == EvaluationOperationCheck {
-		return result, nil
-	}
-	if request.Operation == EvaluationOperationBundle {
+	if request.Operation == EvaluationOperationCheck || request.Operation == EvaluationOperationBundle {
 		return result, nil
 	}
 
 	if request.LifecycleOperation != "" {
-		result.Files, err = mcl.RenderOperation(bundle, request.LifecycleOperation)
+		result.Files, err = mcl.RenderOperation(evaluation.Bundle, string(request.LifecycleOperation))
 	} else if request.Operation == EvaluationOperationRender && request.Phase != "" {
-		result.Output, result.SourceMap, err = mcl.RenderPhaseWithSourceMap(bundle, request.Phase)
+		result.Output, result.SourceMap, err = mcl.RenderPhaseWithSourceMap(evaluation.Bundle, request.Phase)
 	} else if request.Operation == EvaluationOperationRender {
-		result.Output, result.SourceMap, err = mcl.RenderWithSourceMap(bundle)
+		result.Output, result.SourceMap, err = mcl.RenderWithSourceMap(evaluation.Bundle)
 	} else if request.Operation == EvaluationOperationEvaluate {
-		result.Output, err = mcl.Render(bundle)
+		result.Output, err = mcl.Render(evaluation.Bundle)
 	} else {
 		return EvaluationResult{}, errors.New("unsupported evaluation operation")
 	}
@@ -117,30 +102,4 @@ func (service EvaluationService) Run(ctx context.Context, request EvaluationRequ
 	}
 
 	return result, nil
-}
-
-func evaluateInput(ctx context.Context, request EvaluationRequest) (mcl.Bundle, error) {
-	switch input := request.Input.(type) {
-	case FileEvaluationInput:
-		if request.LifecycleOperation != "" {
-			return mcl.EvaluateFileForOperationWithParametersAndOptionsContext(
-				ctx, input.Path, request.LifecycleOperation, request.Parameters, request.Options,
-			)
-		}
-		return mcl.EvaluateFileWithParametersAndOptionsContext(ctx, input.Path, request.Parameters, request.Options)
-	case ProjectSourceInput:
-		if request.LifecycleOperation != "" || !isEmptyEvaluationOptions(request.Options) {
-			return mcl.Bundle{}, errors.New("project source evaluation does not support evaluation options or lifecycle operations")
-		}
-		return mcl.EvaluateProjectSourceWithParametersContext(
-			ctx, input.ProjectRoot, input.Entrypoint, input.Source, input.Files, nil, request.Parameters,
-		)
-	default:
-		return mcl.Bundle{}, errors.New("evaluation input must identify a saved file or project source")
-	}
-}
-
-func isEmptyEvaluationOptions(options mcl.EvaluationOptions) bool {
-	return !options.AllowNondeterministicOutput && options.CacheDirectory == "" && options.KubernetesVersion == "" &&
-		len(options.ParameterSources) == 0 && options.GitCredentialProvider == nil
 }

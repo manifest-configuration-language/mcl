@@ -32,15 +32,16 @@ func TestEvaluateProjectSourceUsesRootRelativeFilesystem(t *testing.T) {
 		testChildModuleFilename: &fstest.MapFile{Data: []byte("export type Child = String")},
 	}
 
-	bundle, loaded, err := EvaluateProjectSourceWithDependenciesContext(t.Context(), root, projectFileEntrypoint, `import "./child.mcl" as child`, files, nil)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files, Source: new(`import "./child.mcl" as child`)}})
 	if err != nil {
 		t.Fatalf("evaluate project source: %v", err)
 	}
+	bundle := evaluated.Bundle
 	if len(bundle.Artifacts) != 0 {
 		t.Fatalf("got %d artifacts, want none", len(bundle.Artifacts))
 	}
-	if !slices.Contains(loaded, filepath.Join(root, "child.mcl")) {
-		t.Fatalf("loaded modules = %v, want child module %q", loaded, filepath.Join(root, "child.mcl"))
+	if !slices.Contains(evaluated.ReadFiles, testChildModuleFilename) {
+		t.Fatalf("read files = %v, want child module %q", evaluated.ReadFiles, testChildModuleFilename)
 	}
 }
 
@@ -50,7 +51,7 @@ func TestEvaluateProjectSourceReadsDependencyLockFromFilesystem(t *testing.T) {
 		testLockFilename: &fstest.MapFile{Data: []byte(`{"version":5}`)},
 	}
 
-	_, err := EvaluateProjectSourceContext(t.Context(), filepath.Join(string(filepath.Separator), "virtual-project"), projectFileEntrypoint, "", files, nil)
+	_, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: filepath.Join(string(filepath.Separator), "virtual-project"), Entrypoint: projectFileEntrypoint, FS: files, Source: new("")}})
 	if err == nil || !strings.Contains(err.Error(), "unsupported dependency lock version 5") {
 		t.Fatalf("evaluate with virtual lock: got %v, want unsupported lock version", err)
 	}
@@ -67,8 +68,8 @@ func TestEvaluateProjectSourceLoadsCRDCatalogOnlyForUnrecognizedResources(t *tes
     name: "sample"
 emit resource
 `
-	if _, err := EvaluateProjectSourceContext(t.Context(), root, projectFileEntrypoint, builtinResource, files, nil); err != nil {
-		t.Fatalf("EvaluateProjectSourceContext() for built-in resource error = %v, want unused remote CRD YAML to remain unread", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files, Source: new(builtinResource)}}); err != nil {
+		t.Fatalf("Evaluate() for built-in resource error = %v, want unused remote CRD YAML to remain unread", err)
 	}
 
 	customResource := `let resource =
@@ -78,9 +79,9 @@ emit resource
     name: "sample"
 emit resource
 `
-	_, err := EvaluateProjectSourceContext(t.Context(), root, projectFileEntrypoint, customResource, files, nil)
+	_, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files, Source: new(customResource)}})
 	if err == nil || !strings.Contains(err.Error(), "decode CRD schema") {
-		t.Fatalf("EvaluateProjectSourceContext() for custom resource error = %v, want malformed configured CRD YAML to be loaded", err)
+		t.Fatalf("Evaluate() for custom resource error = %v, want malformed configured CRD YAML to be loaded", err)
 	}
 }
 
@@ -138,12 +139,12 @@ spec:
 				"  spec:\n" +
 				"    size: " + test.size + "\n" +
 				"emit widget\n"
-			_, err := EvaluateProjectSourceContext(t.Context(), root, projectFileEntrypoint, source, files, nil)
+			_, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files, Source: new(source)}})
 			if test.wantError && (err == nil || !strings.Contains(err.Error(), "must be of type integer")) {
-				t.Fatalf("EvaluateProjectSourceContext() error = %v, want a CRD schema type error", err)
+				t.Fatalf("Evaluate() error = %v, want a CRD schema type error", err)
 			}
 			if !test.wantError && err != nil {
-				t.Fatalf("EvaluateProjectSourceContext() error = %v, want configured CRD schema validation to pass", err)
+				t.Fatalf("Evaluate() error = %v, want configured CRD schema validation to pass", err)
 			}
 		})
 	}
@@ -189,8 +190,8 @@ spec:
     name: "sample"
 emit widget
 `
-	if _, err := EvaluateProjectSourceContext(t.Context(), root, projectFileEntrypoint, validSource, files, nil); err != nil {
-		t.Fatalf("EvaluateProjectSourceContext() error = %v, want a valid namespaced CRD resource with omitted namespace to pass", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files, Source: new(validSource)}}); err != nil {
+		t.Fatalf("Evaluate() error = %v, want a valid namespaced CRD resource with omitted namespace to pass", err)
 	}
 
 	customMetadataSource := `let widget =
@@ -200,11 +201,11 @@ emit widget
     name: "Invalid_Name"
 emit widget
 `
-	customMetadataBundle, err := EvaluateProjectSourceContext(t.Context(), root, projectFileEntrypoint, customMetadataSource, files, nil)
+	customMetadataResult, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files, Source: new(customMetadataSource)}})
 	if err != nil {
-		t.Fatalf("EvaluateProjectSourceContext() error = %v, want CRD metadata.name to remain governed by its schema", err)
+		t.Fatalf("Evaluate() error = %v, want CRD metadata.name to remain governed by its schema", err)
 	}
-	if _, err := Render(customMetadataBundle); err != nil {
+	if _, err := Render(customMetadataResult.Bundle); err != nil {
 		t.Fatalf("Render() error = %v, want CRD metadata.name to remain governed by its schema", err)
 	}
 
@@ -217,13 +218,13 @@ emit widget
     replcias: 3
 emit widget
 `
-	_, err = EvaluateProjectSourceContext(t.Context(), root, projectFileEntrypoint, unknownFieldSource, files, nil)
+	_, err = Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files, Source: new(unknownFieldSource)}})
 	if err == nil {
-		t.Fatal("EvaluateProjectSourceContext() succeeded, want an unknown CRD field to fail")
+		t.Fatal("Evaluate() succeeded, want an unknown CRD field to fail")
 	}
 	diagnostic, ok := errors.AsType[SourceDiagnosticError](err)
 	if !ok {
-		t.Fatalf("EvaluateProjectSourceContext() error = %T, want SourceDiagnosticError", err)
+		t.Fatalf("Evaluate() error = %T, want SourceDiagnosticError", err)
 	}
 	if diagnostic.Code != "MCL-CRD" {
 		t.Errorf("diagnostic code = %q, want MCL-CRD", diagnostic.Code)
@@ -265,8 +266,8 @@ spec:
   kind: "Widget"
 emit widget
 `
-	if _, err := EvaluateProjectSourceContext(t.Context(), root, projectFileEntrypoint, resource, files, nil); err == nil || !strings.Contains(err.Error(), "invalid Kubernetes resource identity") {
-		t.Fatalf("EvaluateProjectSourceContext() error = %v, want the generic resource identity check to require metadata.name", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files, Source: new(resource)}}); err == nil || !strings.Contains(err.Error(), "invalid Kubernetes resource identity") {
+		t.Fatalf("Evaluate() error = %v, want the generic resource identity check to require metadata.name", err)
 	}
 }
 
@@ -302,10 +303,11 @@ func TestEvaluateProjectFileUsesRootRelativeFilesystem(t *testing.T) {
 		"child.mcl":           &fstest.MapFile{Data: []byte("export let value = \"project file\"\n")},
 	}
 
-	bundle, err := EvaluateProjectFileContext(t.Context(), root, projectFileEntrypoint, files)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files}})
 	if err != nil {
 		t.Fatalf("evaluate project file: %v", err)
 	}
+	bundle := evaluated.Bundle
 	if len(bundle.Artifacts) != 1 || bundle.Artifacts[0].Value.Kind != String || bundle.Artifacts[0].Value.Text != "project file" {
 		t.Fatalf("project file bundle = %#v, want one imported string artifact", bundle.Artifacts)
 	}
@@ -319,10 +321,11 @@ func TestEvaluateProjectFileLoadsManifestFromRootRelativeFilesystem(t *testing.T
 		"fixtures/resources.yaml": &fstest.MapFile{Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: api\n")},
 	}
 
-	bundle, err := EvaluateProjectFileContext(t.Context(), root, projectFileEntrypoint, files)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files}})
 	if err != nil {
 		t.Fatalf("evaluate project file with virtual Manifest: %v", err)
 	}
+	bundle := evaluated.Bundle
 	if len(bundle.Artifacts) != 2 {
 		t.Fatalf("project file bundle has %d artifacts, want 2 Manifest documents", len(bundle.Artifacts))
 	}
@@ -341,10 +344,11 @@ func TestEvaluateProjectFileLoadsOneManifestDocument(t *testing.T) {
 		"fixtures/one.yaml":   &fstest.MapFile{Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n")},
 	}
 
-	bundle, err := EvaluateProjectFileContext(t.Context(), root, projectFileEntrypoint, files)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files}})
 	if err != nil {
 		t.Fatalf("evaluate project file with one Manifest: %v", err)
 	}
+	bundle := evaluated.Bundle
 	if len(bundle.Artifacts) != 1 || bundle.Artifacts[0].Value.Kind != Map {
 		t.Fatalf("project file bundle = %#v, want one Map artifact", bundle.Artifacts)
 	}
@@ -370,7 +374,7 @@ func TestEvaluateProjectFileLoadOneRequiresExactlyOneDocument(t *testing.T) {
 				projectFileEntrypoint: &fstest.MapFile{Data: []byte("import \"std:manifest\" as manifest\nemit manifest.loadOne(\"input.yaml\")\n")},
 				"input.yaml":          &fstest.MapFile{Data: []byte(test.data)},
 			}
-			_, err := EvaluateProjectFileContext(t.Context(), root, projectFileEntrypoint, files)
+			_, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files}})
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("evaluate project file with %s Manifest: error = %v, want %q", test.name, err, test.want)
 			}
@@ -387,10 +391,11 @@ func TestEvaluateProjectFileMapsKustomizeOriginForRootRelativeFilesystem(t *test
 		"fixtures/base/deployment.yaml": &fstest.MapFile{Data: []byte("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: sample\nspec:\n  selector:\n    matchLabels:\n      app: sample\n  template:\n    metadata:\n      labels:\n        app: sample\n    spec:\n      containers:\n        - name: sample\n          image: busybox\n")},
 	}
 
-	bundle, err := EvaluateProjectFileContext(t.Context(), root, projectFileEntrypoint, files)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files}})
 	if err != nil {
 		t.Fatalf("evaluate project file with virtual Kustomize source: %v", err)
 	}
+	bundle := evaluated.Bundle
 	if len(bundle.Artifacts) != 1 {
 		t.Fatalf("project file bundle has %d artifacts, want one Kustomize resource", len(bundle.Artifacts))
 	}
@@ -425,7 +430,7 @@ func TestEvaluateProjectFileRejectsManifestSymlinkAndPathEscape(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := EvaluateProjectFileContext(t.Context(), root, projectFileEntrypoint, test.files)
+			_, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: test.files}})
 			if err == nil {
 				t.Fatal("evaluate project file: got no error, want Manifest source rejection")
 			}
@@ -447,7 +452,7 @@ func TestEvaluateProjectFileRejectsFileSymlinkOutsideRoot(t *testing.T) {
 		t.Skipf("create file symlink: %v", err)
 	}
 
-	_, err := EvaluateProjectFileContext(t.Context(), root, projectFileEntrypoint, os.DirFS(root))
+	_, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: os.DirFS(root)}})
 	if !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("evaluate symlinked project file: got %v, want permission error", err)
 	}
@@ -467,7 +472,7 @@ func TestEvaluateProjectFileRejectsDirectorySymlinkOutsideRoot(t *testing.T) {
 		t.Skipf("create directory symlink: %v", err)
 	}
 
-	_, err := EvaluateProjectFileContext(t.Context(), root, projectFileEntrypoint, os.DirFS(root))
+	_, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: os.DirFS(root)}})
 	if !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("evaluate import through directory symlink: got %v, want permission error", err)
 	}
@@ -480,7 +485,7 @@ func TestEvaluateProjectFileReadsDependencyLockFromFilesystem(t *testing.T) {
 		testLockFilename:      &fstest.MapFile{Data: []byte(`{"version":5}`)},
 	}
 
-	_, err := EvaluateProjectFileContext(t.Context(), filepath.Join(string(filepath.Separator), "virtual-project"), projectFileEntrypoint, files)
+	_, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: filepath.Join(string(filepath.Separator), "virtual-project"), Entrypoint: projectFileEntrypoint, FS: files}})
 	if err == nil || !strings.Contains(err.Error(), "unsupported dependency lock version 5") {
 		t.Fatalf("evaluate project file with virtual lock: got %v, want unsupported lock version", err)
 	}

@@ -21,9 +21,9 @@ func TestGeneratedStringsAreBounded(t *testing.T) {
 	for name, source := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+			_, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 			if err == nil || !strings.Contains(err.Error(), "String") {
-				t.Fatalf("EvaluateSource() error = %v, want String size limit", err)
+				t.Fatalf("Evaluate() error = %v, want String size limit", err)
 			}
 		})
 	}

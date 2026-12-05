@@ -3,7 +3,6 @@ package mcl
 import (
 	"context"
 	"encoding/json/jsontext"
-	"io/fs"
 
 	"github.com/manifest-configuration-language/mcl/internal/engine"
 )
@@ -150,114 +149,55 @@ func KubernetesResourceScopeForBundle(bundle Bundle, catalog KubernetesResourceC
 	return engine.KubernetesResourceScopeForBundle(bundle, catalog, apiVersion, kind)
 }
 
-func EvaluateFile(path string) (Bundle, error) {
-	return engine.EvaluateFile(path)
+// Operation selects a Kubernetes lifecycle operation for evaluation or lock updates.
+type Operation = engine.Operation
+
+const (
+	OperationDefault  = engine.OperationDefault
+	OperationCreate   = engine.OperationCreate
+	OperationUpdate   = engine.OperationUpdate
+	OperationDelete   = engine.OperationDelete
+	OperationRollback = engine.OperationRollback
+	OperationVerify   = engine.OperationVerify
+)
+
+// DependencyMode selects how remote dependencies are resolved during evaluation.
+type DependencyMode = engine.DependencyMode
+
+const (
+	// DependencyModeOffline resolves dependencies exclusively from mcl.lock and the local cache.
+	DependencyModeOffline = engine.DependencyModeOffline
+	// DependencyModeLockedFetch fetches dependencies recorded in mcl.lock on cache miss and verifies their digests without modifying mcl.lock.
+	DependencyModeLockedFetch = engine.DependencyModeLockedFetch
+)
+
+// EvaluationInput identifies the MCL entrypoint and project files to evaluate.
+// Supported variants are FileInput and ProjectInput.
+type EvaluationInput = engine.EvaluationInput
+
+// FileInput evaluates an MCL entrypoint on the host OS filesystem.
+type FileInput = engine.FileInput
+
+// ProjectInput evaluates an MCL entrypoint against an injected root-relative fs.FS.
+type ProjectInput = engine.ProjectInput
+
+// EvaluationRequest configures a single MCL evaluation.
+type EvaluationRequest = engine.EvaluationRequest
+
+// EvaluationResult contains the evaluated Bundle, discovered project root, and project-relative files read during evaluation.
+type EvaluationResult = engine.EvaluationResult
+
+// UpdateLockRequest configures a dependency lock update across one or more target operations.
+type UpdateLockRequest = engine.UpdateLockRequest
+
+// Evaluate validates request and evaluates the MCL project under ctx.
+func Evaluate(ctx context.Context, request EvaluationRequest) (EvaluationResult, error) {
+	return engine.Evaluate(ctx, request)
 }
 
-// EvaluateFileContextは呼び出し元のContextを使ってMCLファイルを評価します。
-func EvaluateFileContext(ctx context.Context, path string) (Bundle, error) {
-	return engine.EvaluateFileContext(ctx, path)
-}
-
-// EvaluateFileWithParametersContext evaluates an MCL file with explicit runtime parameters.
-func EvaluateFileWithParametersContext(ctx context.Context, path string, parameters map[string]jsontext.Value) (Bundle, error) {
-	return engine.EvaluateFileWithParametersContext(ctx, path, parameters)
-}
-
-// EvaluateFileWithOptionsContext evaluates an MCL file with execution options.
-func EvaluateFileWithOptionsContext(ctx context.Context, path string, options EvaluationOptions) (Bundle, error) {
-	return engine.EvaluateFileWithOptionsContext(ctx, path, options)
-}
-
-// EvaluateFileWithParametersAndOptionsContext evaluates an MCL file with runtime parameters and execution options.
-func EvaluateFileWithParametersAndOptionsContext(ctx context.Context, path string, parameters map[string]jsontext.Value, options EvaluationOptions) (Bundle, error) {
-	return engine.EvaluateFileWithParametersAndOptionsContext(ctx, path, parameters, options)
-}
-
-// EvaluateFileForOperation は指定した操作向けにMCLファイルを評価します。
-func EvaluateFileForOperation(path, operation string) (Bundle, error) {
-	return engine.EvaluateFileForOperation(path, operation)
-}
-
-// EvaluateFileForOperationContextは呼び出し元のContextを使って指定した操作向けにMCLファイルを評価します。
-func EvaluateFileForOperationContext(ctx context.Context, path, operation string) (Bundle, error) {
-	return engine.EvaluateFileForOperationContext(ctx, path, operation)
-}
-
-// EvaluateFileForOperationWithParametersContext evaluates an MCL file for an operation with explicit runtime parameters.
-func EvaluateFileForOperationWithParametersContext(ctx context.Context, path, operation string, parameters map[string]jsontext.Value) (Bundle, error) {
-	return engine.EvaluateFileForOperationWithParametersContext(ctx, path, operation, parameters)
-}
-
-// EvaluateFileForOperationWithOptionsContext evaluates an MCL file for an operation with execution options.
-func EvaluateFileForOperationWithOptionsContext(ctx context.Context, path, operation string, options EvaluationOptions) (Bundle, error) {
-	return engine.EvaluateFileForOperationWithOptionsContext(ctx, path, operation, options)
-}
-
-// EvaluateFileForOperationWithParametersAndOptionsContext evaluates an MCL file for an operation with runtime parameters and execution options.
-func EvaluateFileForOperationWithParametersAndOptionsContext(ctx context.Context, path, operation string, parameters map[string]jsontext.Value, options EvaluationOptions) (Bundle, error) {
-	return engine.EvaluateFileForOperationWithParametersAndOptionsContext(ctx, path, operation, parameters, options)
-}
-
-// EvaluateFileForOperationWithParametersAndOptionsAndReadFilesContext evaluates an MCL file and returns project-relative paths opened during evaluation.
-func EvaluateFileForOperationWithParametersAndOptionsAndReadFilesContext(ctx context.Context, path, operation string, parameters map[string]jsontext.Value, options EvaluationOptions) (Bundle, []string, error) {
-	return engine.EvaluateFileForOperationWithParametersAndOptionsAndReadFilesContext(ctx, path, operation, parameters, options)
-}
-
-func UpdateFile(path string) error { return engine.UpdateFile(path) }
-
-// UpdateFileContextは呼び出し元のContextを使って依存ロックを更新します。
-func UpdateFileContext(ctx context.Context, path string) error {
-	return engine.UpdateFileContext(ctx, path)
-}
-
-// UpdateFileWithParametersContext updates dependencies after evaluating an MCL file with explicit runtime parameters.
-func UpdateFileWithParametersContext(ctx context.Context, path string, parameters map[string]jsontext.Value) error {
-	return engine.UpdateFileWithParametersContext(ctx, path, parameters)
-}
-
-// UpdateFileWithParametersAndOptionsContext updates dependencies with runtime parameters and execution options.
-func UpdateFileWithParametersAndOptionsContext(ctx context.Context, path string, parameters map[string]jsontext.Value, options EvaluationOptions) error {
-	return engine.UpdateFileWithParametersAndOptionsContext(ctx, path, parameters, options)
-}
-
-// FetchFileWithParametersAndOptionsContextはmcl.lockに記録された依存だけをcacheへ取得します。
-func FetchFileWithParametersAndOptionsContext(ctx context.Context, path string, parameters map[string]jsontext.Value, options EvaluationOptions) error {
-	return engine.FetchFileWithParametersAndOptionsContext(ctx, path, parameters, options)
-}
-
-func EvaluateSource(path, source string) (Bundle, error) {
-	return engine.EvaluateSource(path, source)
-}
-
-// EvaluateSourceContextは呼び出し元のContextを使ってソーステキストを評価します。
-func EvaluateSourceContext(ctx context.Context, path, source string) (Bundle, error) {
-	return engine.EvaluateSourceContext(ctx, path, source)
-}
-
-// EvaluateSourceWithOverlays は保存前のモジュール内容を使ってソースを評価します。
-func EvaluateSourceWithOverlays(path, source string, overlays map[string]string) (Bundle, error) {
-	return engine.EvaluateSourceWithOverlays(path, source, overlays)
-}
-
-// EvaluateSourceWithOverlaysContextは呼び出し元のContextを使ってソースとオーバーレイを評価します。
-func EvaluateSourceWithOverlaysContext(ctx context.Context, path, source string, overlays map[string]string) (Bundle, error) {
-	return engine.EvaluateSourceWithOverlaysContext(ctx, path, source, overlays)
-}
-
-// EvaluateSourceWithOverlaysAndDependencies は評価結果と読み込んだモジュールのパスを返します。
-func EvaluateSourceWithOverlaysAndDependencies(path, source string, overlays map[string]string) (Bundle, []string, error) {
-	return engine.EvaluateSourceWithOverlaysAndDependencies(path, source, overlays)
-}
-
-// EvaluateSourceWithOverlaysAndDependenciesContextは呼び出し元のContextを使ってソースを評価し、読み込んだモジュールのパスを返します。
-func EvaluateSourceWithOverlaysAndDependenciesContext(ctx context.Context, path, source string, overlays map[string]string) (Bundle, []string, error) {
-	return engine.EvaluateSourceWithOverlaysAndDependenciesContext(ctx, path, source, overlays)
-}
-
-// EvaluateProjectSourceWithParametersContext evaluates source from a project filesystem with explicit runtime parameters.
-func EvaluateProjectSourceWithParametersContext(ctx context.Context, projectRoot, entryPath, source string, files fs.FS, overlays map[string]string, parameters map[string]jsontext.Value) (Bundle, error) {
-	return engine.EvaluateProjectSourceWithParametersContext(ctx, projectRoot, entryPath, source, files, overlays, parameters)
+// UpdateLock evaluates the requested operations, fetches remote dependencies, and writes mcl.lock.
+func UpdateLock(ctx context.Context, request UpdateLockRequest) error {
+	return engine.UpdateLock(ctx, request)
 }
 
 func Render(bundle Bundle) ([]byte, error) { return engine.Render(bundle) }

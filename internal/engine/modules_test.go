@@ -33,16 +33,23 @@ func TestEvaluationOptionsSelectBuiltinKubernetesSchemaVersion(t *testing.T) {
           basic: {}
 emit workload
 `
-	files := newProjectFilesystem(root, fstest.MapFS{
+	files := fstest.MapFS{
 		projectConfigFileName: &fstest.MapFile{Data: []byte("")},
 		projectFileEntrypoint: &fstest.MapFile{Data: []byte(source)},
-	})
-	if _, _, err := evaluateSourceWithFilesystemAndParameters(t.Context(), path, source, nil, files, nil, EvaluationOptions{KubernetesVersion: "v1.36.4"}); err != nil {
+	}
+	if _, err := Evaluate(t.Context(), EvaluationRequest{
+		Input:   ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files, Source: new(source)},
+		Options: EvaluationOptions{KubernetesVersion: "v1.36.4"},
+	}); err != nil {
 		t.Fatalf("evaluate with Kubernetes v1.36.4: %v", err)
 	}
-	if _, _, err := evaluateSourceWithFilesystemAndParameters(t.Context(), path, source, nil, files, nil, EvaluationOptions{KubernetesVersion: "v1.37.1"}); err == nil || !strings.Contains(err.Error(), "no schema is registered") {
+	if _, err := Evaluate(t.Context(), EvaluationRequest{
+		Input:   ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files, Source: new(source)},
+		Options: EvaluationOptions{KubernetesVersion: "v1.37.1"},
+	}); err == nil || !strings.Contains(err.Error(), "no schema is registered") {
 		t.Fatalf("evaluate with Kubernetes v1.37.1 error = %v, want unavailable Workload schema", err)
 	}
+	_ = path
 }
 
 func TestEvaluateFileReturnsOpenedProjectPaths(t *testing.T) {
@@ -68,10 +75,14 @@ emit resource
 		}
 	}
 
-	bundle, paths, err := EvaluateFileForOperationWithParametersAndOptionsAndReadFilesContext(t.Context(), filepath.Join(root, "main.mcl"), "create", nil, EvaluationOptions{})
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{
+		Input:     FileInput{Path: filepath.Join(root, "main.mcl")},
+		Operation: OperationCreate,
+	})
 	if err != nil {
 		t.Fatalf("evaluate with read tracking: %v", err)
 	}
+	bundle, paths := evaluated.Bundle, evaluated.ReadFiles
 	if len(bundle.Artifacts) != 1 {
 		t.Fatalf("bundle artifact count = %d, want 1", len(bundle.Artifacts))
 	}
@@ -112,12 +123,14 @@ emit resource
 		}
 	}
 
-	bundle, paths, err := EvaluateFileForOperationWithParametersAndOptionsAndReadFilesContext(
-		t.Context(), filepath.Join(root, "main.mcl"), "create", nil, EvaluationOptions{},
-	)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{
+		Input:     FileInput{Path: filepath.Join(root, "main.mcl")},
+		Operation: OperationCreate,
+	})
 	if err != nil {
 		t.Fatalf("evaluate with symlinked schema: %v", err)
 	}
+	bundle, paths := evaluated.Bundle, evaluated.ReadFiles
 	if len(bundle.Artifacts) != 1 {
 		t.Fatalf("bundle artifact count = %d, want 1", len(bundle.Artifacts))
 	}
@@ -158,13 +171,17 @@ func TestTypedResourceMapAcceptsIntOrStringNetworkPolicyPort(t *testing.T) {
 let manifests = resources("example")
 emit manifests.networkPolicy
 `
-	files := newProjectFilesystem(root, fstest.MapFS{
+	files := fstest.MapFS{
 		projectConfigFileName: &fstest.MapFile{Data: []byte("")},
 		projectFileEntrypoint: &fstest.MapFile{Data: []byte(source)},
-	})
-	if _, _, err := evaluateSourceWithFilesystemAndParameters(t.Context(), path, source, nil, files, nil, EvaluationOptions{KubernetesVersion: "v1.36.4"}); err != nil {
+	}
+	if _, err := Evaluate(t.Context(), EvaluationRequest{
+		Input:   ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files, Source: new(source)},
+		Options: EvaluationOptions{KubernetesVersion: "v1.36.4"},
+	}); err != nil {
 		t.Fatalf("evaluate typed resource map with integer NetworkPolicy port: %v", err)
 	}
+	_ = path
 }
 
 func TestTypedResourceMapRetainsRuntimeValidationForAnyFields(t *testing.T) {
@@ -194,13 +211,17 @@ let labels: Map<String, String> =
 
 emit service(labels, ports)
 `
-	files := newProjectFilesystem(root, fstest.MapFS{
+	files := fstest.MapFS{
 		projectConfigFileName: &fstest.MapFile{Data: []byte("")},
 		projectFileEntrypoint: &fstest.MapFile{Data: []byte(source)},
-	})
-	if _, _, err := evaluateSourceWithFilesystemAndParameters(t.Context(), path, source, nil, files, nil, EvaluationOptions{KubernetesVersion: "v1.36.4"}); err != nil {
+	}
+	if _, err := Evaluate(t.Context(), EvaluationRequest{
+		Input:   ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files, Source: new(source)},
+		Options: EvaluationOptions{KubernetesVersion: "v1.36.4"},
+	}); err != nil {
 		t.Fatalf("evaluate resource with runtime-validated Any fields: %v", err)
 	}
+	_ = path
 }
 
 func TestDependentMCLSourcesForProjectFS(t *testing.T) {

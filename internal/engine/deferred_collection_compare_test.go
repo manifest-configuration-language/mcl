@@ -39,10 +39,11 @@ emit {"different": actualMap == {"count": 3}}
 emit {"nodeIdentity": ref(target) == ref(target)}
 emit {"coalesce": actualMap ?? {"count": 9}}
 `
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	bundle := evaluated.Bundle
 	out, err := Render(bundle)
 	if err != nil {
 		t.Fatal(err)

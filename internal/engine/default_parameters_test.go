@@ -18,12 +18,13 @@ emit result()
 emit pair(second = 2)
 emit strings()
 `
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
-		t.Fatalf("EvaluateSource() error = %v", err)
+		t.Fatalf("Evaluate() error = %v", err)
 	}
+	bundle := evaluated.Bundle
 	if len(bundle.Artifacts) != 3 || bundle.Artifacts[0].Value.Kind != Integer || bundle.Artifacts[0].Value.Text != "5" {
-		t.Fatalf("EvaluateSource() artifacts = %#v, want Integer 5, Integer 3, and an empty List", bundle.Artifacts)
+		t.Fatalf("Evaluate() artifacts = %#v, want Integer 5, Integer 3, and an empty List", bundle.Artifacts)
 	}
 	if value := bundle.Artifacts[1].Value; value.Kind != Integer || value.Text != "3" {
 		t.Errorf("pair(second = 2) = (%v, %q), want (Integer, 3)", value.Kind, value.Text)
@@ -56,8 +57,8 @@ func TestEvaluateFunctionDefaultValidation(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), test.source); err == nil {
-				t.Fatal("EvaluateSource() succeeded for invalid function defaults")
+			if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(test.source)}}); err == nil {
+				t.Fatal("Evaluate() succeeded for invalid function defaults")
 			}
 		})
 	}
@@ -69,9 +70,9 @@ func TestEvaluateRecursiveFunctionDefaultUsesCallBudget(t *testing.T) {
 	const source = `fn recurse(value: Int = recurse()) -> Int = value
 emit recurse()
 `
-	if _, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source); err == nil {
-		t.Fatal("EvaluateSource() succeeded for a recursive default expression")
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err == nil {
+		t.Fatal("Evaluate() succeeded for a recursive default expression")
 	} else if !strings.Contains(err.Error(), "function call depth exceeds") {
-		t.Fatalf("EvaluateSource() error = %v, want a function call depth diagnostic", err)
+		t.Fatalf("Evaluate() error = %v, want a function call depth diagnostic", err)
 	}
 }

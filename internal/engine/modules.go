@@ -7,14 +7,11 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/manifest-configuration-language/mcl/internal/dependency"
-	"github.com/manifest-configuration-language/mcl/internal/k8sschema"
 	"github.com/manifest-configuration-language/mcl/internal/project"
 	"github.com/manifest-configuration-language/mcl/internal/syntax"
 )
@@ -59,7 +56,6 @@ type moduleLoader struct {
 	parameters                  map[string]jsontext.Value
 	parameterSources            map[string]ParameterSource
 	overlays                    map[string]string
-	loadedModules               map[string]struct{}
 	textImports                 map[string]string
 	textBytes                   int64
 	session                     *EvaluationSession
@@ -80,120 +76,6 @@ func runtimeBundleToBundle(runtimeBundle RuntimeBundle) (Bundle, error) {
 	return bundle, nil
 }
 
-func EvaluateFile(path string) (Bundle, error) {
-	return EvaluateFileContext(context.Background(), path)
-}
-
-// EvaluateFileContextは呼び出し元のContextを使ってMCLファイルを評価します。
-func EvaluateFileContext(ctx context.Context, path string) (Bundle, error) {
-	return EvaluateFileWithParametersContext(ctx, path, nil)
-}
-
-// EvaluateFileWithParametersContext evaluates an MCL file with explicit runtime parameters.
-func EvaluateFileWithParametersContext(ctx context.Context, path string, parameters map[string]jsontext.Value) (Bundle, error) {
-	return EvaluateFileWithParametersAndOptionsContext(ctx, path, parameters, EvaluationOptions{})
-}
-
-// EvaluateFileWithOptionsContextは実行オプションを指定してMCLファイルを評価します。
-func EvaluateFileWithOptionsContext(ctx context.Context, path string, options EvaluationOptions) (Bundle, error) {
-	return EvaluateFileWithParametersAndOptionsContext(ctx, path, nil, options)
-}
-
-// EvaluateFileWithParametersAndOptionsContextは実行オプションとruntime parametersを指定してMCLファイルを評価します。
-func EvaluateFileWithParametersAndOptionsContext(ctx context.Context, path string, parameters map[string]jsontext.Value, options EvaluationOptions) (Bundle, error) {
-	return evaluateFileWithParameters(ctx, path, false, "", parameters, options)
-}
-
-// EvaluateFileForOperation は指定した操作向けにMCLファイルを評価します。
-func EvaluateFileForOperation(path, operation string) (Bundle, error) {
-	return EvaluateFileForOperationContext(context.Background(), path, operation)
-}
-
-// EvaluateFileForOperationContextは呼び出し元のContextを使って指定した操作向けにMCLファイルを評価します。
-func EvaluateFileForOperationContext(ctx context.Context, path, operation string) (Bundle, error) {
-	return EvaluateFileForOperationWithParametersContext(ctx, path, operation, nil)
-}
-
-// EvaluateFileForOperationWithParametersContext evaluates an MCL file for an operation with explicit runtime parameters.
-func EvaluateFileForOperationWithParametersContext(ctx context.Context, path, operation string, parameters map[string]jsontext.Value) (Bundle, error) {
-	if !validOperation(operation) {
-		return Bundle{}, fmt.Errorf("unknown operation %q", operation)
-	}
-
-	return EvaluateFileForOperationWithParametersAndOptionsContext(ctx, path, operation, parameters, EvaluationOptions{})
-}
-
-// EvaluateFileForOperationWithOptionsContextは実行オプションを指定して操作向けにMCLファイルを評価します。
-func EvaluateFileForOperationWithOptionsContext(ctx context.Context, path, operation string, options EvaluationOptions) (Bundle, error) {
-	return EvaluateFileForOperationWithParametersAndOptionsContext(ctx, path, operation, nil, options)
-}
-
-// EvaluateFileForOperationWithParametersAndOptionsContextは実行オプションとruntime parametersを指定して操作向けにMCLファイルを評価します。
-func EvaluateFileForOperationWithParametersAndOptionsContext(ctx context.Context, path, operation string, parameters map[string]jsontext.Value, options EvaluationOptions) (Bundle, error) {
-	if !validOperation(operation) {
-		return Bundle{}, fmt.Errorf("unknown operation %q", operation)
-	}
-
-	return evaluateFileWithParameters(ctx, path, false, operation, parameters, options)
-}
-
-// EvaluateFileForOperationWithParametersAndOptionsAndReadFilesContext evaluates an MCL file and returns project-relative paths opened during evaluation.
-func EvaluateFileForOperationWithParametersAndOptionsAndReadFilesContext(ctx context.Context, path, operation string, parameters map[string]jsontext.Value, options EvaluationOptions) (Bundle, []string, error) {
-	if !validOperation(operation) {
-		return Bundle{}, nil, fmt.Errorf("unknown operation %q", operation)
-	}
-	if err := ctx.Err(); err != nil {
-		return Bundle{}, nil, err
-	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return Bundle{}, nil, err
-	}
-	canonical, err := filepath.EvalSymlinks(absolute)
-	if err != nil {
-		return Bundle{}, nil, err
-	}
-	root, err := discoverProjectRoot(filepath.Dir(canonical))
-	if err != nil {
-		return Bundle{}, nil, err
-	}
-	files := newOSProjectFilesystem(root)
-	bundle, err := evaluateFileWithFilesystemMode(ctx, canonical, false, false, operation, parameters, options, files)
-	if info, statErr := os.Stat(filepath.Join(root, "mcl.lock")); statErr == nil && info.Mode().IsRegular() {
-		files.recordRead("mcl.lock")
-	}
-
-	return bundle, files.readPaths(), err
-}
-
-func UpdateFile(path string) error {
-	return UpdateFileContext(context.Background(), path)
-}
-
-// UpdateFileContextは呼び出し元のContextを使って依存ロックを更新します。
-func UpdateFileContext(ctx context.Context, path string) error {
-	return UpdateFileWithParametersContext(ctx, path, nil)
-}
-
-// UpdateFileWithParametersContext updates dependencies after evaluating an MCL file with explicit runtime parameters.
-func UpdateFileWithParametersContext(ctx context.Context, path string, parameters map[string]jsontext.Value) error {
-	return UpdateFileWithParametersAndOptionsContext(ctx, path, parameters, EvaluationOptions{})
-}
-
-// UpdateFileWithParametersAndOptionsContextは実行オプションとruntime parametersを指定して依存lockを更新します。
-func UpdateFileWithParametersAndOptionsContext(ctx context.Context, path string, parameters map[string]jsontext.Value, options EvaluationOptions) error {
-	_, err := evaluateFileWithParameters(ctx, path, true, "", parameters, options)
-
-	return err
-}
-
-// FetchFileWithParametersAndOptionsContextはmcl.lockに記録された依存だけをcacheへ取得します。
-func FetchFileWithParametersAndOptionsContext(ctx context.Context, path string, parameters map[string]jsontext.Value, options EvaluationOptions) error {
-	_, err := evaluateFileWithParametersMode(ctx, path, false, true, "", parameters, options)
-
-	return err
-}
-
 // ResolveImportPath resolves an imported module inside its project root.
 func ResolveImportPath(importer, modulePath string) (string, error) {
 	return project.ResolveImportPath(importer, modulePath)
@@ -211,301 +93,8 @@ func DependentMCLSourcesForProjectFS(projectRoot, targetPath string, files fs.FS
 	return project.DependentMCLSourcesForProjectFS(projectRoot, targetPath, files)
 }
 
-func evaluateFileWithParameters(ctx context.Context, path string, update bool, operation string, parameters map[string]jsontext.Value, options EvaluationOptions) (Bundle, error) {
-	return evaluateFileWithParametersMode(ctx, path, update, false, operation, parameters, options)
-}
-
-func evaluateFileWithParametersMode(ctx context.Context, path string, update, fetchLocked bool, operation string, parameters map[string]jsontext.Value, options EvaluationOptions) (Bundle, error) {
-	return evaluateFileWithFilesystemMode(ctx, path, update, fetchLocked, operation, parameters, options, nil)
-}
-
-func evaluateFileWithFilesystem(ctx context.Context, path string, update bool, operation string, parameters map[string]jsontext.Value, options EvaluationOptions, files *projectFilesystem) (Bundle, error) {
-	return evaluateFileWithFilesystemMode(ctx, path, update, false, operation, parameters, options, files)
-}
-
-func evaluateFileWithFilesystemMode(ctx context.Context, path string, update, fetchLocked bool, operation string, parameters map[string]jsontext.Value, options EvaluationOptions, files *projectFilesystem) (Bundle, error) {
-	if err := ctx.Err(); err != nil {
-		return Bundle{}, err
-	}
-	version, err := k8sschema.NormalizeKubernetesVersion(options.KubernetesVersion)
-	if err != nil {
-		return Bundle{}, err
-	}
-	options.KubernetesVersion = version
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return Bundle{}, err
-	}
-	var canonical string
-	root := ""
-	if files == nil {
-		canonical, err = filepath.EvalSymlinks(absolute)
-		if err != nil {
-			return Bundle{}, err
-		}
-		root, err = discoverProjectRoot(filepath.Dir(canonical))
-		if err != nil {
-			return Bundle{}, err
-		}
-		files = newOSProjectFilesystem(root)
-	} else {
-		root = files.root
-		canonical, err = files.resolveReadPath(absolute)
-		if err != nil {
-			return Bundle{}, fmt.Errorf("resolve entry source %q: %w", absolute, err)
-		}
-	}
-	source, err := files.readLimitedFile(canonical)
-	if err != nil {
-		return Bundle{}, fmt.Errorf("read entry source %q: %w", canonical, err)
-	}
-	var dependencies *dependency.Lock
-	if fetchLocked && files.osBacked {
-		dependencies, err = dependency.OpenLockedFetch(ctx, root, dependencyToolchainIdentity())
-	} else if fetchLocked {
-		dependencies, err = dependency.OpenLockedFetchWithFS(ctx, root, dependencyToolchainIdentity(), files.files)
-	} else if files.osBacked {
-		dependencies, err = dependency.Open(ctx, root, update, dependencyToolchainIdentity())
-	} else {
-		dependencies, err = dependency.OpenWithFS(ctx, root, update, dependencyToolchainIdentity(), files.files)
-	}
-	if err != nil {
-		return Bundle{}, err
-	}
-	if options.CacheDirectory != "" {
-		if err := dependencies.SetCacheDirectory(options.CacheDirectory); err != nil {
-			return Bundle{}, err
-		}
-	}
-	if options.GitCredentialProvider != nil {
-		dependencies.SetGitCredentialProvider(func(ctx context.Context, source string) (dependency.GitCredentials, error) {
-			credentials, err := options.GitCredentialProvider(ctx, source)
-
-			return dependency.GitCredentials{Username: credentials.Username, Password: credentials.Password}, err
-		})
-	}
-	crdSchemaSources, err := configuredCRDSchemaSources(files)
-	if err != nil {
-		return Bundle{}, err
-	}
-	loader := moduleLoader{
-		ctx:  ctx,
-		root: root, files: files, entry: canonical, entryText: string(source),
-		dependencies: dependencies, operation: operation, parameters: maps.Clone(parameters),
-		allowNondeterministicOutput: options.AllowNondeterministicOutput, parameterSources: cloneParameterSources(options.ParameterSources), loadedModules: make(map[string]struct{}), session: &EvaluationSession{Budget: &functionBudget{}},
-		kubernetesVersion: options.KubernetesVersion,
-		projectSession:    newProjectSession(),
-	}
-	_, runtimeBundle, state, err := loader.evaluateRuntime(canonical, true) //nolint:contextcheck // moduleLoaderが評価全体のContextを保持します。
-	if err != nil {
-		return Bundle{}, err
-	}
-	crdSchemas, err := loadCRDSchemaCatalogForRuntimeBundle(ctx, dependencies, crdSchemaSources, runtimeBundle, options.KubernetesVersion, update)
-	if err != nil {
-		return Bundle{}, err
-	}
-	crdSchemas, err = registerRuntimeBundleCRDSchemas(ctx, runtimeBundle, crdSchemas)
-	if err != nil {
-		return Bundle{}, err
-	}
-	loader.crdSchemas = crdSchemas
-	if state.Module != nil {
-		state.Module.CRDSchemas = crdSchemas
-	}
-	if err := resolveRuntimeBundle(runtimeBundle, state); err != nil { //nolint:contextcheck // EvaluationState経由で評価ContextをAdapterへ渡します。
-		return Bundle{}, err
-	}
-	bundle, err := runtimeBundleToBundle(*runtimeBundle)
-	if err != nil {
-		return Bundle{}, err
-	}
-	if state.Module != nil {
-		bundle.resourceDescriptors, err = kubernetesResourceDescriptorsFromCRDSchemas(state.Module.CRDSchemas)
-		if err != nil {
-			return Bundle{}, err
-		}
-	}
-	if update {
-		if err := dependencies.Save(); err != nil {
-			return Bundle{}, err
-		}
-	}
-
-	return bundle, nil
-}
-
 func discoverProjectRoot(directory string) (string, error) {
 	return project.DiscoverRoot(directory)
-}
-
-func EvaluateSource(path, source string) (Bundle, error) {
-	return EvaluateSourceContext(context.Background(), path, source)
-}
-
-// EvaluateSourceContextは呼び出し元のContextを使ってソーステキストを評価します。
-func EvaluateSourceContext(ctx context.Context, path, source string) (Bundle, error) {
-	return EvaluateSourceWithOverlaysContext(ctx, path, source, nil)
-}
-
-// EvaluateSourceWithOverlays は保存前のモジュール内容を使ってソースを評価します。
-func EvaluateSourceWithOverlays(path, source string, overlays map[string]string) (Bundle, error) {
-	return EvaluateSourceWithOverlaysContext(context.Background(), path, source, overlays)
-}
-
-// EvaluateSourceWithOverlaysContextは呼び出し元のContextを使ってソースとオーバーレイを評価します。
-func EvaluateSourceWithOverlaysContext(ctx context.Context, path, source string, overlays map[string]string) (Bundle, error) {
-	bundle, _, err := EvaluateSourceWithOverlaysAndDependenciesContext(ctx, path, source, overlays)
-
-	return bundle, err
-}
-
-// EvaluateSourceWithOverlaysAndDependencies は評価結果と読み込んだモジュールのパスを返します。
-func EvaluateSourceWithOverlaysAndDependencies(path, source string, overlays map[string]string) (Bundle, []string, error) {
-	return EvaluateSourceWithOverlaysAndDependenciesContext(context.Background(), path, source, overlays)
-}
-
-// EvaluateSourceWithOverlaysAndDependenciesContextは呼び出し元のContextを使ってソースを評価し、読み込んだモジュールのパスを返します。
-func EvaluateSourceWithOverlaysAndDependenciesContext(ctx context.Context, path, source string, overlays map[string]string) (Bundle, []string, error) {
-	return evaluateSourceWithFilesystem(ctx, path, source, overlays, nil)
-}
-
-// EvaluateProjectSourceWithParametersContext evaluates source from a project filesystem with explicit runtime parameters.
-func EvaluateProjectSourceWithParametersContext(ctx context.Context, projectRoot, entryPath, source string, files fs.FS, overlays map[string]string, parameters map[string]jsontext.Value) (Bundle, error) {
-	if ctx == nil {
-		return Bundle{}, errors.New("evaluation context is required")
-	}
-	if files == nil {
-		return Bundle{}, errors.New("project filesystem is required")
-	}
-	if !filepath.IsAbs(projectRoot) {
-		return Bundle{}, fmt.Errorf("project root %q must be absolute", projectRoot)
-	}
-	if !validProjectPath(entryPath) {
-		return Bundle{}, fmt.Errorf("invalid project entry path %q", entryPath)
-	}
-	root := filepath.Clean(projectRoot)
-	entry := filepath.Join(root, filepath.FromSlash(entryPath))
-	absoluteOverlays := make(map[string]string, len(overlays))
-	for overlayPath, overlaySource := range overlays {
-		if !validProjectPath(overlayPath) {
-			return Bundle{}, fmt.Errorf("invalid project overlay path %q", overlayPath)
-		}
-		absoluteOverlays[filepath.Join(root, filepath.FromSlash(overlayPath))] = overlaySource
-	}
-	bundle, _, err := evaluateSourceWithFilesystemAndParameters(ctx, entry, source, absoluteOverlays, newProjectFilesystem(root, files), parameters, EvaluationOptions{})
-
-	return bundle, err
-}
-
-func evaluateSourceWithFilesystem(ctx context.Context, path, source string, overlays map[string]string, files *projectFilesystem) (Bundle, []string, error) {
-	return evaluateSourceWithFilesystemAndParameters(ctx, path, source, overlays, files, nil, EvaluationOptions{})
-}
-
-func evaluateSourceWithFilesystemAndParameters(ctx context.Context, path, source string, overlays map[string]string, files *projectFilesystem, parameters map[string]jsontext.Value, options EvaluationOptions) (Bundle, []string, error) {
-	if err := ctx.Err(); err != nil {
-		return Bundle{}, nil, err
-	}
-	version, err := k8sschema.NormalizeKubernetesVersion(options.KubernetesVersion)
-	if err != nil {
-		return Bundle{}, nil, err
-	}
-	options.KubernetesVersion = version
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return Bundle{}, nil, err
-	}
-	root := ""
-	if files == nil {
-		root, err = discoverProjectRoot(filepath.Dir(absolute))
-		if err != nil {
-			return Bundle{}, nil, err
-		}
-		files = newOSProjectFilesystem(root)
-	} else {
-		root = files.root
-	}
-	dependencies, err := dependency.OpenWithFS(ctx, root, false, dependencyToolchainIdentity(), files.files)
-	if err != nil {
-		return Bundle{}, nil, err
-	}
-	entry := absolute
-	if files.osBacked {
-		if canonical, err := filepath.EvalSymlinks(absolute); err == nil {
-			entry = canonical
-		}
-	} else if _, err := files.relativePath(absolute); err != nil {
-		return Bundle{}, nil, fmt.Errorf("resolve entry source %q: %w", absolute, err)
-	}
-	crdSchemaSources, err := configuredCRDSchemaSources(files)
-	if err != nil {
-		return Bundle{}, nil, err
-	}
-	canonicalOverlays := make(map[string]string, len(overlays))
-	for overlayPath, overlaySource := range overlays {
-		absoluteOverlay, err := filepath.Abs(overlayPath)
-		if err != nil {
-			return Bundle{}, nil, err
-		}
-		canonicalOverlay := absoluteOverlay
-		if files.osBacked {
-			if resolved, err := filepath.EvalSymlinks(absoluteOverlay); err == nil {
-				canonicalOverlay = resolved
-			}
-		}
-		relative, err := filepath.Rel(root, canonicalOverlay)
-		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-			continue
-		}
-		canonicalOverlays[canonicalOverlay] = overlaySource
-	}
-	loader := moduleLoader{
-		ctx:                         ctx,
-		root:                        root,
-		files:                       files,
-		entry:                       entry,
-		entryText:                   source,
-		parameters:                  maps.Clone(parameters),
-		dependencies:                dependencies,
-		allowNondeterministicOutput: options.AllowNondeterministicOutput,
-		kubernetesVersion:           options.KubernetesVersion,
-		parameterSources:            cloneParameterSources(options.ParameterSources),
-		overlays:                    canonicalOverlays,
-		loadedModules:               make(map[string]struct{}),
-		session:                     &EvaluationSession{Budget: &functionBudget{}, Allocations: &runtimeAllocationBudget{}},
-		projectSession:              newProjectSession(),
-	}
-	_, runtimeBundle, state, err := loader.evaluateRuntime(entry, true) //nolint:contextcheck // moduleLoaderが評価全体のContextを保持します。
-	loadedModules := loader.loadedModulePaths()
-	if err != nil {
-		return Bundle{}, loadedModules, err
-	}
-	crdSchemas, err := loadCRDSchemaCatalogForRuntimeBundle(ctx, dependencies, crdSchemaSources, runtimeBundle, options.KubernetesVersion, false)
-	if err != nil {
-		return Bundle{}, loadedModules, err
-	}
-	crdSchemas, err = registerRuntimeBundleCRDSchemas(ctx, runtimeBundle, crdSchemas)
-	if err != nil {
-		return Bundle{}, loadedModules, err
-	}
-	loader.crdSchemas = crdSchemas
-	if state.Module != nil {
-		state.Module.CRDSchemas = crdSchemas
-	}
-	if err := resolveRuntimeBundle(runtimeBundle, state); err != nil { //nolint:contextcheck // EvaluationState経由で評価ContextをAdapterへ渡します。
-		return Bundle{}, loadedModules, err
-	}
-	bundle, err := runtimeBundleToBundle(*runtimeBundle)
-	if err != nil {
-		return Bundle{}, loadedModules, err
-	}
-	if state.Module != nil {
-		bundle.resourceDescriptors, err = kubernetesResourceDescriptorsFromCRDSchemas(state.Module.CRDSchemas)
-		if err != nil {
-			return Bundle{}, loadedModules, err
-		}
-	}
-
-	return bundle, loadedModules, nil
 }
 
 func (loader *moduleLoader) evaluateRuntime(path string, entry bool) ([]RuntimeEntry, *RuntimeBundle, *EvaluationState, error) {
@@ -530,7 +119,6 @@ func (loader *moduleLoader) evaluateRuntime(path string, entry bool) ([]RuntimeE
 	if loader.session.Allocations == nil {
 		loader.session.Allocations = &runtimeAllocationBudget{}
 	}
-	loader.loadedModules[path] = struct{}{}
 	if !entry {
 		if exports, cached := loader.projectSession.runtimeCache[path]; cached {
 			state := &EvaluationState{
@@ -681,16 +269,6 @@ func (loader *moduleLoader) evaluateRuntime(path string, entry bool) ([]RuntimeE
 	}
 
 	return exports, bundle, state, nil
-}
-
-func (loader *moduleLoader) loadedModulePaths() []string {
-	paths := make([]string, 0, len(loader.loadedModules))
-	for path := range loader.loadedModules {
-		paths = append(paths, path)
-	}
-	slices.Sort(paths)
-
-	return paths
 }
 
 func (loader *moduleLoader) resolveImport(importer, modulePath string) (string, error) {

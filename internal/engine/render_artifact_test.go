@@ -27,10 +27,11 @@ func TestRenderPhaseArtifactsPreservesResourceAndLifecycle(t *testing.T) {
 let hook = lifecycle.attach(resource, ["before.create", "after.create"], 4, false, ["on-success"])
 emit hook
 `
-	bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	bundle := evaluated.Bundle
 	artifacts, err := RenderPhaseArtifacts(bundle, phaseBeforeCreate)
 	if err != nil {
 		t.Fatal(err)
@@ -76,16 +77,17 @@ func TestLifecyclePriorityUsesSignedInt64Range(t *testing.T) {
 			source := `let hook = lifecycle.attach({apiVersion: "v1", kind: "ConfigMap", metadata: {name: "sample"}}, ["before.create"], ` + test.priority + `, false, [])
 emit hook
 `
-			bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), source)
+			evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
 			if test.wantErr {
 				if err == nil {
-					t.Fatal("EvaluateSource() succeeded for an out-of-range priority")
+					t.Fatal("Evaluate() succeeded for an out-of-range priority")
 				}
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
+			bundle := evaluated.Bundle
 			if got := bundle.Artifacts[0].Lifecycle.Priority; got != test.want {
 				t.Fatalf("priority = %d, want %d", got, test.want)
 			}
@@ -108,10 +110,11 @@ emit each resources
 		if err := os.WriteFile(path, []byte(strings.Replace(source, "ITEMS", tc.items, 1)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		bundle, err := EvaluateFileForOperation(path, tc.operation)
+		evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: path}, Operation: Operation(tc.operation)})
 		if err != nil {
 			t.Fatal(err)
 		}
+		bundle := evaluated.Bundle
 		for _, phase := range []string{phaseBeforeCreate, phaseBeforeUpdate} {
 			artifacts, err := RenderPhaseArtifacts(bundle, phase)
 			if err != nil {
@@ -151,8 +154,10 @@ emit each resources
 		{`["same", "same"]`, "repeats lifecycle identity"},
 		{`[""]`, "identity must be a non-empty String"},
 	} {
-		bundle, err := EvaluateSource(filepath.Join(t.TempDir(), "main.mcl"), strings.Replace(source, "ITEMS", tc.items, 1))
+		evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(strings.Replace(source, "ITEMS", tc.items, 1))}})
+		var bundle Bundle
 		if err == nil {
+			bundle = evaluated.Bundle
 			_, err = RenderPhaseArtifacts(bundle, phaseBeforeCreate)
 		}
 		if err == nil || !strings.Contains(err.Error(), tc.message) {
@@ -180,10 +185,11 @@ let options =
 let resources = helm.render("chart", options)
 emit resources
 `
-	bundle, err := EvaluateProjectSourceContext(t.Context(), root, "main.mcl", source, files, nil)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: "main.mcl", FS: files, Source: new(source)}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	bundle := evaluated.Bundle
 
 	for _, phase := range []string{phaseMain, phaseBeforeCreate} {
 		phaseOutput, err := RenderPhase(bundle, phase)

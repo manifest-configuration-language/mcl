@@ -1,0 +1,474 @@
+package engine
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"path/filepath"
+	"slices"
+
+	"github.com/manifest-configuration-language/mcl/internal/dependency"
+	"github.com/manifest-configuration-language/mcl/internal/k8sschema"
+	outputpkg "github.com/manifest-configuration-language/mcl/internal/output"
+	"github.com/manifest-configuration-language/mcl/internal/project"
+)
+
+// Operation selects a Kubernetes lifecycle operation for evaluation or lock updates.
+type Operation string
+
+const (
+	OperationDefault  Operation = ""
+	OperationCreate   Operation = Operation(outputpkg.OperationCreate)
+	OperationUpdate   Operation = Operation(outputpkg.OperationUpdate)
+	OperationDelete   Operation = Operation(outputpkg.OperationDelete)
+	OperationRollback Operation = Operation(outputpkg.OperationRollback)
+	OperationVerify   Operation = Operation(outputpkg.OperationVerify)
+)
+
+// DependencyMode selects how remote dependencies are resolved during evaluation.
+type DependencyMode uint8
+
+const (
+	// DependencyModeOffline resolves dependencies exclusively from mcl.lock and the local cache.
+	DependencyModeOffline DependencyMode = iota
+	// DependencyModeLockedFetch fetches dependencies recorded in mcl.lock on cache miss and verifies their digests without modifying mcl.lock.
+	DependencyModeLockedFetch
+)
+
+// EvaluationInput identifies the MCL entrypoint and project files to evaluate.
+// Supported variants are FileInput and ProjectInput.
+//
+//sumtype:decl
+type EvaluationInput interface {
+	isEvaluationInput()
+}
+
+// FileInput evaluates an MCL entrypoint on the host OS filesystem.
+type FileInput struct {
+	Path     string
+	Source   *string
+	Overlays map[string]string
+}
+
+func (FileInput) isEvaluationInput() {}
+
+// ProjectInput evaluates an MCL entrypoint against an injected root-relative fs.FS.
+type ProjectInput struct {
+	ProjectRoot string
+	Entrypoint  string
+	FS          fs.FS
+	Source      *string
+	Overlays    map[string]string
+}
+
+func (ProjectInput) isEvaluationInput() {}
+
+// EvaluationRequest configures a single MCL evaluation.
+type EvaluationRequest struct {
+	Input          EvaluationInput
+	Operation      Operation
+	Parameters     map[string]jsontext.Value
+	Options        EvaluationOptions
+	DependencyMode DependencyMode
+}
+
+// EvaluationResult contains the evaluated Bundle, discovered project root, and project-relative files read during evaluation.
+type EvaluationResult struct {
+	Bundle      Bundle
+	ProjectRoot string
+	ReadFiles   []string
+}
+
+// UpdateLockRequest configures a dependency lock update across one or more target operations.
+type UpdateLockRequest struct {
+	Input      EvaluationInput
+	Operations []Operation
+	Parameters map[string]jsontext.Value
+	Options    EvaluationOptions
+}
+
+type preparedEvaluationTarget struct {
+	root         string
+	entry        string
+	entryText    string
+	hasEntryText bool
+	overlays     map[string]string
+	files        *projectFilesystem
+	writer       dependency.AtomicFileWriter
+	options      EvaluationOptions
+}
+
+var defaultLockUpdateOperations = []Operation{
+	OperationCreate,
+	OperationUpdate,
+	OperationDelete,
+	OperationRollback,
+	OperationVerify,
+}
+
+// Evaluate validates request and evaluates the MCL project under ctx.
+func Evaluate(ctx context.Context, request EvaluationRequest) (EvaluationResult, error) {
+	if err := validateEvaluationOperation(request.Operation, true); err != nil {
+		return EvaluationResult{}, err
+	}
+	if request.DependencyMode != DependencyModeOffline && request.DependencyMode != DependencyModeLockedFetch {
+		return EvaluationResult{}, fmt.Errorf("unsupported dependency mode %d", request.DependencyMode)
+	}
+	target, err := prepareEvaluationTarget(ctx, request.Input, request.Options, request.DependencyMode, false)
+	if err != nil {
+		return EvaluationResult{}, err
+	}
+	dependencies, err := openEvaluationDependencies(ctx, target.root, target.files, target.writer, target.options, request.DependencyMode, false)
+	if err != nil {
+		return EvaluationResult{ProjectRoot: target.root, ReadFiles: target.files.readPaths()}, err
+	}
+
+	return evaluatePreparedTarget(ctx, target, request.Operation, request.Parameters, dependencies, false)
+}
+
+// UpdateLock evaluates the requested operations, fetches referenced remote dependencies, and writes mcl.lock.
+func UpdateLock(ctx context.Context, request UpdateLockRequest) error {
+	operations, err := normalizeUpdateLockOperations(request.Operations)
+	if err != nil {
+		return err
+	}
+	target, err := prepareEvaluationTarget(ctx, request.Input, request.Options, DependencyModeOffline, true)
+	if err != nil {
+		return err
+	}
+	dependencies, err := openEvaluationDependencies(ctx, target.root, target.files, target.writer, target.options, DependencyModeOffline, true)
+	if err != nil {
+		return err
+	}
+	for _, operation := range operations {
+		if _, err := evaluatePreparedTarget(ctx, target, operation, request.Parameters, dependencies, true); err != nil {
+			return err
+		}
+	}
+
+	return dependencies.Save()
+}
+
+func validateEvaluationOperation(operation Operation, allowDefault bool) error {
+	if operation == OperationDefault && allowDefault {
+		return nil
+	}
+	if !validOperation(string(operation)) {
+		return fmt.Errorf("unknown operation %q", operation)
+	}
+
+	return nil
+}
+
+func normalizeUpdateLockOperations(operations []Operation) ([]Operation, error) {
+	if len(operations) == 0 {
+		return slices.Clone(defaultLockUpdateOperations), nil
+	}
+	unique := make([]Operation, 0, len(operations))
+	seen := make(map[Operation]struct{}, len(operations))
+	for _, operation := range operations {
+		if err := validateEvaluationOperation(operation, true); err != nil {
+			return nil, err
+		}
+		if _, exists := seen[operation]; exists {
+			continue
+		}
+		seen[operation] = struct{}{}
+		unique = append(unique, operation)
+	}
+
+	return unique, nil
+}
+
+func prepareEvaluationTarget(ctx context.Context, input EvaluationInput, options EvaluationOptions, dependencyMode DependencyMode, forUpdate bool) (preparedEvaluationTarget, error) {
+	if ctx == nil {
+		return preparedEvaluationTarget{}, errors.New("evaluation context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return preparedEvaluationTarget{}, err
+	}
+	version, err := k8sschema.NormalizeKubernetesVersion(options.KubernetesVersion)
+	if err != nil {
+		return preparedEvaluationTarget{}, err
+	}
+	options.KubernetesVersion = version
+	if options.CacheDirectory != "" && !filepath.IsAbs(options.CacheDirectory) {
+		return preparedEvaluationTarget{}, errors.New("dependency cache directory must be absolute")
+	}
+
+	switch typed := input.(type) {
+	case FileInput:
+		return prepareFileEvaluationTarget(typed, options, forUpdate)
+	case *FileInput:
+		if typed == nil {
+			return preparedEvaluationTarget{}, errors.New("evaluation input is required")
+		}
+
+		return prepareFileEvaluationTarget(*typed, options, forUpdate)
+	case ProjectInput:
+		return prepareProjectEvaluationTarget(typed, options, dependencyMode, forUpdate)
+	case *ProjectInput:
+		if typed == nil {
+			return preparedEvaluationTarget{}, errors.New("evaluation input is required")
+		}
+
+		return prepareProjectEvaluationTarget(*typed, options, dependencyMode, forUpdate)
+	default:
+		return preparedEvaluationTarget{}, errors.New("evaluation input must be FileInput or ProjectInput")
+	}
+}
+
+func prepareFileEvaluationTarget(input FileInput, options EvaluationOptions, forUpdate bool) (preparedEvaluationTarget, error) {
+	if input.Path == "" {
+		return preparedEvaluationTarget{}, errors.New("file input path is required")
+	}
+	if forUpdate && (input.Source != nil || len(input.Overlays) > 0) {
+		return preparedEvaluationTarget{}, errors.New("lock update does not support source or overlay overrides")
+	}
+	for overlayPath := range input.Overlays {
+		if overlayPath == "" {
+			return preparedEvaluationTarget{}, errors.New("overlay path must not be empty")
+		}
+	}
+	absolute, err := filepath.Abs(input.Path)
+	if err != nil {
+		return preparedEvaluationTarget{}, err
+	}
+	entry, err := resolveFileEntryPath(absolute, input.Source != nil)
+	if err != nil {
+		return preparedEvaluationTarget{}, err
+	}
+	root, err := discoverProjectRoot(filepath.Dir(entry))
+	if err != nil {
+		return preparedEvaluationTarget{}, err
+	}
+	files := newOSProjectFilesystem(root)
+	canonicalOverlays := make(map[string]string, len(input.Overlays))
+	for overlayPath, overlaySource := range input.Overlays {
+		absoluteOverlay, err := filepath.Abs(overlayPath)
+		if err != nil {
+			return preparedEvaluationTarget{}, err
+		}
+		canonicalOverlay := absoluteOverlay
+		if resolved, err := filepath.EvalSymlinks(absoluteOverlay); err == nil {
+			canonicalOverlay = resolved
+		} else if resolvedDir, dirErr := filepath.EvalSymlinks(filepath.Dir(absoluteOverlay)); dirErr == nil {
+			canonicalOverlay = filepath.Join(resolvedDir, filepath.Base(absoluteOverlay))
+		}
+		if !pathWithin(root, canonicalOverlay) {
+			continue
+		}
+		canonicalOverlays[canonicalOverlay] = overlaySource
+	}
+	target := preparedEvaluationTarget{
+		root:     root,
+		entry:    entry,
+		overlays: canonicalOverlays,
+		files:    files,
+		options:  options,
+	}
+	if input.Source != nil {
+		target.entryText = *input.Source
+		target.hasEntryText = true
+	} else if overlaySource, exists := canonicalOverlays[entry]; exists {
+		target.entryText = overlaySource
+		target.hasEntryText = true
+	}
+
+	return target, nil
+}
+
+func resolveFileEntryPath(absolute string, allowMissingFile bool) (string, error) {
+	canonical, err := filepath.EvalSymlinks(absolute)
+	if err == nil {
+		return canonical, nil
+	}
+	if !allowMissingFile || !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+
+	return absolute, nil
+}
+
+func prepareProjectEvaluationTarget(input ProjectInput, options EvaluationOptions, dependencyMode DependencyMode, forUpdate bool) (preparedEvaluationTarget, error) {
+	if !filepath.IsAbs(input.ProjectRoot) {
+		return preparedEvaluationTarget{}, fmt.Errorf("project root %q must be absolute", input.ProjectRoot)
+	}
+	if input.FS == nil {
+		return preparedEvaluationTarget{}, errors.New("project filesystem is required")
+	}
+	if !validProjectPath(input.Entrypoint) {
+		return preparedEvaluationTarget{}, fmt.Errorf("invalid project entry path %q", input.Entrypoint)
+	}
+	if options.CacheDirectory != "" {
+		return preparedEvaluationTarget{}, errors.New("shared dependency cache requires FileInput")
+	}
+	var writer dependency.AtomicFileWriter
+	if forUpdate {
+		if input.Source != nil || len(input.Overlays) > 0 {
+			return preparedEvaluationTarget{}, errors.New("lock update does not support source or overlay overrides")
+		}
+		var ok bool
+		writer, ok = input.FS.(dependency.AtomicFileWriter)
+		if !ok {
+			return preparedEvaluationTarget{}, errors.New("dependency updates require an atomic writable filesystem")
+		}
+	} else if dependencyMode == DependencyModeLockedFetch {
+		var ok bool
+		writer, ok = input.FS.(dependency.AtomicFileWriter)
+		if !ok {
+			return preparedEvaluationTarget{}, errors.New("locked dependency fetches require FileInput or an atomic writable filesystem")
+		}
+	}
+	root := filepath.Clean(input.ProjectRoot)
+	entry := filepath.Join(root, filepath.FromSlash(input.Entrypoint))
+	canonicalOverlays := make(map[string]string, len(input.Overlays))
+	for overlayPath, overlaySource := range input.Overlays {
+		if !validProjectPath(overlayPath) {
+			return preparedEvaluationTarget{}, fmt.Errorf("invalid project overlay path %q", overlayPath)
+		}
+		canonicalOverlays[filepath.Join(root, filepath.FromSlash(overlayPath))] = overlaySource
+	}
+	files := newProjectFilesystem(root, input.FS)
+	target := preparedEvaluationTarget{
+		root:     root,
+		entry:    entry,
+		overlays: canonicalOverlays,
+		files:    files,
+		writer:   writer,
+		options:  options,
+	}
+	if input.Source != nil {
+		target.entryText = *input.Source
+		target.hasEntryText = true
+	} else if overlaySource, exists := canonicalOverlays[entry]; exists {
+		target.entryText = overlaySource
+		target.hasEntryText = true
+	} else {
+		resolved, err := files.resolveReadPath(entry)
+		if err != nil {
+			return preparedEvaluationTarget{}, fmt.Errorf("resolve entry source %q: %w", entry, err)
+		}
+		target.entry = resolved
+	}
+
+	return target, nil
+}
+
+func openEvaluationDependencies(ctx context.Context, root string, files *projectFilesystem, writer dependency.AtomicFileWriter, options EvaluationOptions, dependencyMode DependencyMode, forUpdate bool) (*dependency.Lock, error) {
+	var dependencies *dependency.Lock
+	var err error
+	switch {
+	case forUpdate && files.osBacked:
+		dependencies, err = dependency.OpenUpdate(ctx, root, dependencyToolchainIdentity())
+	case forUpdate:
+		dependencies, err = dependency.OpenUpdateWithFSAndWriter(ctx, root, dependencyToolchainIdentity(), files.files, writer)
+	case dependencyMode == DependencyModeLockedFetch && files.osBacked:
+		dependencies, err = dependency.OpenLockedFetch(ctx, root, dependencyToolchainIdentity())
+	case dependencyMode == DependencyModeLockedFetch:
+		dependencies, err = dependency.OpenLockedFetchWithFSAndWriter(ctx, root, dependencyToolchainIdentity(), files.files, writer)
+	case files.osBacked:
+		dependencies, err = dependency.Open(ctx, root, false, dependencyToolchainIdentity())
+	default:
+		dependencies, err = dependency.OpenWithFS(ctx, root, false, dependencyToolchainIdentity(), files.files)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if dependencies.LockFileRead() {
+		files.recordRead("mcl.lock")
+	}
+	if options.CacheDirectory != "" {
+		if err := dependencies.SetCacheDirectory(options.CacheDirectory); err != nil {
+			return nil, err
+		}
+	}
+	if options.GitCredentialProvider != nil {
+		dependencies.SetGitCredentialProvider(func(ctx context.Context, source string) (dependency.GitCredentials, error) {
+			credentials, err := options.GitCredentialProvider(ctx, source)
+
+			return dependency.GitCredentials{Username: credentials.Username, Password: credentials.Password}, err
+		})
+	}
+
+	return dependencies, nil
+}
+
+func evaluatePreparedTarget(ctx context.Context, target preparedEvaluationTarget, operation Operation, parameters map[string]jsontext.Value, dependencies *dependency.Lock, forUpdate bool) (EvaluationResult, error) {
+	resultWithReads := func(err error) (EvaluationResult, error) {
+		return EvaluationResult{
+			ProjectRoot: target.root,
+			ReadFiles:   target.files.readPaths(),
+		}, err
+	}
+	entryText := target.entryText
+	if !target.hasEntryText {
+		data, err := target.files.readLimitedFile(target.entry)
+		if err != nil {
+			return resultWithReads(fmt.Errorf("read entry source %q: %w", target.entry, err))
+		}
+		entryText = string(data)
+	}
+	crdSchemaSources, err := configuredCRDSchemaSources(target.files)
+	if err != nil {
+		return resultWithReads(err)
+	}
+	loader := moduleLoader{
+		ctx:                         ctx,
+		root:                        target.root,
+		files:                       target.files,
+		entry:                       target.entry,
+		entryText:                   entryText,
+		dependencies:                dependencies,
+		operation:                   string(operation),
+		allowNondeterministicOutput: target.options.AllowNondeterministicOutput,
+		kubernetesVersion:           target.options.KubernetesVersion,
+		parameters:                  maps.Clone(parameters),
+		parameterSources:            cloneParameterSources(target.options.ParameterSources),
+		overlays:                    target.overlays,
+		session:                     &EvaluationSession{Budget: &functionBudget{}, Allocations: &runtimeAllocationBudget{}},
+		projectSession:              newProjectSession(),
+	}
+	_, runtimeBundle, state, err := loader.evaluateRuntime(target.entry, true) //nolint:contextcheck // moduleLoaderが評価全体のContextを保持します。
+	if err != nil {
+		return resultWithReads(err)
+	}
+	crdSchemas, err := loadCRDSchemaCatalogForRuntimeBundle(ctx, dependencies, crdSchemaSources, runtimeBundle, target.options.KubernetesVersion, forUpdate)
+	if err != nil {
+		return resultWithReads(err)
+	}
+	crdSchemas, err = registerRuntimeBundleCRDSchemas(ctx, runtimeBundle, crdSchemas)
+	if err != nil {
+		return resultWithReads(err)
+	}
+	loader.crdSchemas = crdSchemas
+	if state.Module != nil {
+		state.Module.CRDSchemas = crdSchemas
+	}
+	if err := resolveRuntimeBundle(runtimeBundle, state); err != nil { //nolint:contextcheck // EvaluationState経由で評価ContextをAdapterへ渡します。
+		return resultWithReads(err)
+	}
+	bundle, err := runtimeBundleToBundle(*runtimeBundle)
+	if err != nil {
+		return resultWithReads(err)
+	}
+	if state.Module != nil {
+		bundle.resourceDescriptors, err = kubernetesResourceDescriptorsFromCRDSchemas(state.Module.CRDSchemas)
+		if err != nil {
+			return resultWithReads(err)
+		}
+	}
+
+	return EvaluationResult{
+		Bundle:      bundle,
+		ProjectRoot: target.root,
+		ReadFiles:   target.files.readPaths(),
+	}, nil
+}
+
+func validProjectPath(name string) bool {
+	return project.IsValidProjectPath(name)
+}

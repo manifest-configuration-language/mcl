@@ -201,9 +201,9 @@ func handle(raw string, binaryArgument js.Value, projectID string) string {
 		}
 		evaluation, evalErr := (app.EvaluationService{Timeout: evaluationTime}).Run(context.Background(), app.EvaluationRequest{
 			Operation: operation,
-			Input: app.ProjectSourceInput{
+			Input: mcl.ProjectInput{
 				ProjectRoot: browserProjectRoot(), Entrypoint: entrypoint,
-				Source: input.Source, Files: projectFiles,
+				FS: projectFiles, Source: new(input.Source),
 			},
 			Parameters: parameters,
 		})

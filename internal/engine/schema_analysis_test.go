@@ -61,10 +61,11 @@ emit value.name
 	if err != nil || !slices.Contains(fields, "name") {
 		t.Fatalf("schema type fields = %v, %v; want imported field name", fields, err)
 	}
-	bundle, err := EvaluateProjectSourceContext(t.Context(), root, "main.mcl", source, files, nil)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: "main.mcl", FS: files, Source: new(source)}})
 	if err != nil {
-		t.Fatalf("EvaluateProjectSourceContext() error = %v, want imported type alias to validate", err)
+		t.Fatalf("Evaluate() error = %v, want imported type alias to validate", err)
 	}
+	bundle := evaluated.Bundle
 	output, err := Render(bundle)
 	if err != nil {
 		t.Fatal(err)
@@ -104,8 +105,8 @@ let hosts: List<Host> =
 
 emit each list.map(hosts, powerOf)
 `
-	if _, err := EvaluateProjectSourceContext(t.Context(), root, "main.mcl", source, files, nil); err != nil {
-		t.Fatalf("EvaluateProjectSourceContext() error = %v, want imported union and local alias callback types to validate", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: "main.mcl", FS: files, Source: new(source)}}); err != nil {
+		t.Fatalf("Evaluate() error = %v, want imported union and local alias callback types to validate", err)
 	}
 }
 
@@ -124,13 +125,13 @@ export type Callback = Function<Payload, String>
 fn consume(callback: callbacks.Callback) -> String = "ok"
 let result = consume(fn(payload) => payload.name)
 `
-	if _, err := EvaluateProjectSourceContext(t.Context(), root, "main.mcl", source, files, nil); err != nil {
-		t.Fatalf("EvaluateProjectSourceContext() error = %v, want imported callback alias to accept a compatible lambda", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: "main.mcl", FS: files, Source: new(source)}}); err != nil {
+		t.Fatalf("Evaluate() error = %v, want imported callback alias to accept a compatible lambda", err)
 	}
 
 	invalidSource := strings.Replace(source, "payload.name", "1", 1)
-	if _, err := EvaluateProjectSourceContext(t.Context(), root, "main.mcl", invalidSource, files, nil); err == nil || !strings.Contains(err.Error(), "lambda returns Int, declared String") {
-		t.Fatalf("EvaluateProjectSourceContext() error = %v, want an incompatible callback return type diagnostic", err)
+	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: "main.mcl", FS: files, Source: new(invalidSource)}}); err == nil || !strings.Contains(err.Error(), "lambda returns Int, declared String") {
+		t.Fatalf("Evaluate() error = %v, want an incompatible callback return type diagnostic", err)
 	}
 }
 

@@ -163,9 +163,9 @@ func TestParameterUnknownFieldTracksNestedListAndMapPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseParameterFile() error = %v", err)
 	}
-	_, err = EvaluateFileWithParametersAndOptionsContext(t.Context(), modulePath, parameters, EvaluationOptions{ParameterSources: sources})
+	_, err = Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: modulePath}, Parameters: parameters, Options: EvaluationOptions{ParameterSources: sources}})
 	if err == nil {
-		t.Fatal("EvaluateFileWithParametersAndOptionsContext() succeeded with an unknown nested field")
+		t.Fatal("Evaluate() succeeded with an unknown nested field")
 	}
 	diagnostic, ok := SourceDiagnosticFromError(err)
 	if !ok {
@@ -212,9 +212,9 @@ func TestParameterValidationResolvesNestedImportedAliases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseParameterFile() error = %v", err)
 	}
-	_, err = EvaluateFileWithParametersAndOptionsContext(t.Context(), modulePath, parameters, EvaluationOptions{ParameterSources: sources})
+	_, err = Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: modulePath}, Parameters: parameters, Options: EvaluationOptions{ParameterSources: sources}})
 	if err != nil {
-		t.Fatalf("EvaluateFileWithParametersAndOptionsContext() error = %v", err)
+		t.Fatalf("Evaluate() error = %v", err)
 	}
 	invalidJSON := `{"settings":{"racks":[{"name":"rack-a","storage":{"capacity":8}}]}}`
 	if err := os.WriteFile(parameterPath, []byte(invalidJSON), 0o600); err != nil {
@@ -224,9 +224,9 @@ func TestParameterValidationResolvesNestedImportedAliases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseParameterFile() for invalid nested value error = %v", err)
 	}
-	_, err = EvaluateFileWithParametersAndOptionsContext(t.Context(), modulePath, parameters, EvaluationOptions{ParameterSources: sources})
+	_, err = Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: modulePath}, Parameters: parameters, Options: EvaluationOptions{ParameterSources: sources}})
 	if err == nil {
-		t.Fatal("EvaluateFileWithParametersAndOptionsContext() succeeded with an invalid nested imported alias value")
+		t.Fatal("Evaluate() succeeded with an invalid nested imported alias value")
 	}
 	diagnostic, ok := SourceDiagnosticFromError(err)
 	if !ok || !diagnostic.OmitSourceSnippet || diagnostic.Path != parameterPath || !strings.Contains(diagnostic.Message, "pointer: /settings/racks/0/storage/capacity") {
@@ -251,9 +251,9 @@ func TestEvaluateFileReportsParameterFileValueLocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = EvaluateFileWithParametersAndOptionsContext(t.Context(), entryPath, parameters, EvaluationOptions{ParameterSources: sources})
+	_, err = Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: entryPath}, Parameters: parameters, Options: EvaluationOptions{ParameterSources: sources}})
 	if err == nil {
-		t.Fatal("EvaluateFileWithParametersAndOptionsContext() succeeded with a nested type mismatch")
+		t.Fatal("Evaluate() succeeded with a nested type mismatch")
 	}
 	diagnostic, ok := SourceDiagnosticFromError(err)
 	if !ok {
