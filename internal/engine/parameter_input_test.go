@@ -1,12 +1,17 @@
 package engine
 
 import (
+	"encoding/json/jsontext"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/santhosh-tekuri/jsonschema/v6/kind"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
 func TestRuntimeTypePathPreservesUnstructuredCause(t *testing.T) {
@@ -294,4 +299,203 @@ func runtimeList(values ...RuntimeValue) RuntimeValue {
 
 func runtimeScalar(kind Kind) RuntimeValue {
 	return RuntimeValue{Value: runtimeValueData{Kind: kind}}
+}
+
+func TestCRDSchemaValidationRedactsParameterDerivedSecrets(t *testing.T) {
+	t.Parallel()
+
+	root := filepath.Join(string(filepath.Separator), "virtual-project")
+	crd := []byte(`apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.com
+spec:
+  group: example.com
+  scope: Namespaced
+  names:
+    kind: Widget
+    plural: widgets
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            apiVersion:
+              type: string
+            kind:
+              type: string
+            metadata:
+              type: object
+            spec:
+              type: object
+              properties:
+                apiToken:
+                  type: string
+                  pattern: "^tok-[0-9]+$"
+`)
+	files := lockedHTTPSCRDFiles(t, crd)
+	const source = `param apiToken: String
+
+let widget = node:
+  apiVersion: "example.com/v1"
+  kind: "Widget"
+  metadata:
+    name: "my-widget"
+  spec:
+    apiToken: apiToken
+
+emit widget
+`
+	const secretValue = "super-secret-token-value-12345"
+	parameterPath := filepath.Join(t.TempDir(), "parameters.json")
+	parameterJSON := `{"apiToken":"` + secretValue + `"}`
+	if err := os.WriteFile(parameterPath, []byte(parameterJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parameters, sources, err := ParseParameterFile(parameterPath, []byte(parameterJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, request := range []EvaluationRequest{
+		{
+			Input:      ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files, Source: new(source)},
+			Parameters: parameters,
+			Options:    EvaluationOptions{ParameterSources: sources},
+		},
+		{
+			Input:      ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files, Source: new(source)},
+			Parameters: map[string]jsontext.Value{"apiToken": jsontext.Value(`"` + secretValue + `"`)},
+		},
+	} {
+		_, err := Evaluate(t.Context(), request)
+		if err == nil {
+			t.Fatal("Evaluate() succeeded, want CRD schema validation error")
+		}
+		if strings.Contains(err.Error(), secretValue) {
+			t.Fatalf("CRD validation error leaked secret value: %s", err)
+		}
+		if !strings.Contains(err.Error(), redactedValidationValue) {
+			t.Fatalf("CRD validation error = %q, want %q", err.Error(), redactedValidationValue)
+		}
+		diagnostic, ok := SourceDiagnosticFromError(err)
+		if !ok {
+			t.Fatalf("SourceDiagnosticFromError(%v) = false", err)
+		}
+		if !diagnostic.OmitSourceSnippet {
+			t.Fatal("CRD parameter diagnostic should set OmitSourceSnippet = true")
+		}
+		if strings.Contains(diagnostic.Message, secretValue) || (diagnostic.Cause != nil && strings.Contains(diagnostic.Cause.Error(), secretValue)) {
+			t.Fatalf("CRD diagnostic leaked secret value: %#v", diagnostic)
+		}
+	}
+}
+
+func TestBuiltinKubernetesValidationRedactsSecretAndParameterBadValues(t *testing.T) {
+	t.Parallel()
+
+	const secretValue = "my-top-secret-password-987"
+
+	t.Run("Secret data and stringData field errors are redacted even without OmitSourceSnippet", func(t *testing.T) {
+		t.Parallel()
+		secretResource := RuntimeValue{
+			Value: runtimeValueData{Kind: Map, SourcePath: "main.mcl", Span: SourceSpan{Start: 1, End: 10}},
+			Map: []RuntimeEntry{
+				{Key: "apiVersion", Value: RuntimeValue{Value: runtimeValueData{Kind: String, Text: "v1"}}},
+				{Key: "kind", Value: RuntimeValue{Value: runtimeValueData{Kind: String, Text: "Secret"}}},
+				{Key: "data", Value: RuntimeValue{
+					Value: runtimeValueData{Kind: Map},
+					Map: []RuntimeEntry{
+						{Key: "password", Value: RuntimeValue{Value: runtimeValueData{Kind: String, Text: secretValue, SourcePath: "main.mcl", Span: SourceSpan{Start: 20, End: 30}}}},
+					},
+				}},
+			},
+		}
+		errs := []error{
+			field.Invalid(field.NewPath("resource", "data", "password"), secretValue, "must be base64"),
+			&jsonschema.ValidationError{
+				InstanceLocation: []string{"data", "password"},
+				ErrorKind:        &kind.Format{Got: secretValue, Want: "byte", Err: errors.New("illegal base64 data " + secretValue)},
+			},
+		}
+		err := builtinKubernetesValidationDiagnostic(secretResource, "Secret", "v1", errs)
+		if strings.Contains(err.Error(), secretValue) {
+			t.Fatalf("diagnostic error leaked Secret data value: %s", err)
+		}
+		if !strings.Contains(err.Error(), redactedValidationValue) {
+			t.Fatalf("diagnostic error = %q, want %q", err.Error(), redactedValidationValue)
+		}
+		diagnostic, ok := SourceDiagnosticFromError(err)
+		if !ok {
+			t.Fatalf("SourceDiagnosticFromError(%v) = false", err)
+		}
+		if !diagnostic.OmitSourceSnippet {
+			t.Fatal("Secret validation diagnostic should set OmitSourceSnippet = true")
+		}
+		if diagnostic.Cause != nil && strings.Contains(diagnostic.Cause.Error(), secretValue) {
+			t.Fatalf("diagnostic cause leaked Secret data value: %v", diagnostic.Cause)
+		}
+	})
+
+	t.Run("OmitSourceSnippet parameter value in non-Secret resource is redacted", func(t *testing.T) {
+		t.Parallel()
+		deploymentResource := RuntimeValue{
+			Value: runtimeValueData{Kind: Map, SourcePath: "main.mcl", Span: SourceSpan{Start: 1, End: 10}},
+			Map: []RuntimeEntry{
+				{Key: "apiVersion", Value: RuntimeValue{Value: runtimeValueData{Kind: String, Text: "apps/v1"}}},
+				{Key: "kind", Value: RuntimeValue{Value: runtimeValueData{Kind: String, Text: "Deployment"}}},
+				{Key: "metadata", Value: RuntimeValue{
+					Value: runtimeValueData{Kind: Map},
+					Map: []RuntimeEntry{
+						{Key: "name", Value: RuntimeValue{Value: runtimeValueData{Kind: String, Text: secretValue, OmitSourceSnippet: true, SourcePath: "params.json", Span: SourceSpan{Start: 5, End: 15}}}},
+					},
+				}},
+			},
+		}
+		errs := []error{
+			&jsonschema.ValidationError{
+				InstanceLocation: []string{"metadata", "name"},
+				ErrorKind:        &kind.Pattern{Got: secretValue, Want: "^[a-z0-9-]+$"},
+			},
+		}
+		err := builtinKubernetesValidationDiagnostic(deploymentResource, "Deployment", "apps/v1", errs)
+		if strings.Contains(err.Error(), secretValue) {
+			t.Fatalf("diagnostic error leaked parameter value: %s", err)
+		}
+		if !strings.Contains(err.Error(), redactedValidationValue) {
+			t.Fatalf("diagnostic error = %q, want %q", err.Error(), redactedValidationValue)
+		}
+		diagnostic, ok := SourceDiagnosticFromError(err)
+		if !ok || !diagnostic.OmitSourceSnippet {
+			t.Fatalf("diagnostic = %#v, %t; want OmitSourceSnippet = true", diagnostic, ok)
+		}
+	})
+
+	t.Run("Non-sensitive hardcoded Secret metadata field is not redacted", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		entryPath := filepath.Join(root, "main.mcl")
+		const source = `let s = node:
+  apiVersion: "v1"
+  kind: "Secret"
+  metadata:
+    name: 123
+  stringData:
+    token: "hardcoded"
+emit s
+`
+		if err := os.WriteFile(entryPath, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: entryPath}})
+		if err == nil {
+			t.Fatal("Evaluate() succeeded, want Secret metadata.name type error")
+		}
+		if strings.Contains(err.Error(), redactedValidationValue) {
+			t.Fatalf("non-sensitive metadata.name error should not be redacted: %s", err)
+		}
+	})
 }

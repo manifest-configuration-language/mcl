@@ -530,13 +530,21 @@ func encodeCRDOpenAPISchema(schema *crdVersionSchema) ([]byte, error) {
 }
 
 func customResourceRuntimeValidationDiagnostic(value RuntimeValue, validationErrors field.ErrorList, schemaLocation SourceDiagnosticLocation) error {
+	kind, _ := runtimeStringField(runtimeNodeContents(value), "kind")
 	messages := make([]string, 0, len(validationErrors))
 	var primary RuntimeValue
 	var primaryFound bool
 	var related []SourceDiagnosticLocation
+	anyRedacted := false
 	for _, validationError := range validationErrors {
-		messages = append(messages, validationError.Error())
-		current, locations := customResourceRuntimeFieldValue(value, strings.TrimPrefix(validationError.Field, "resource"))
+		fieldPath := customResourceFieldPath(strings.TrimPrefix(validationError.Field, "resource"))
+		sanitized := validationError
+		if shouldRedactValidationPath(value, kind, fieldPath) {
+			sanitized = sanitizeValidationFieldError(validationError)
+			anyRedacted = true
+		}
+		messages = append(messages, sanitized.Error())
+		current, locations := customResourceRuntimeFieldValueAtPath(value, fieldPath)
 		related = appendSourceLocations(related, locations, "", SourceSpan{}, "")
 		metadata := current.Metadata()
 		if !primaryFound && metadata.SourcePath != "" && metadata.Span.End > metadata.Span.Start {
@@ -550,17 +558,13 @@ func customResourceRuntimeValidationDiagnostic(value RuntimeValue, validationErr
 		metadata := primary.Metadata()
 		related = withoutSourceLocation(related, metadata.SourcePath, metadata.Span)
 
-		return SourceDiagnosticError{Path: metadata.SourcePath, Code: "MCL-CRD", Message: message, Span: metadata.Span, Related: related, OmitSourceSnippet: metadata.OmitSourceSnippet, Cause: fmt.Errorf("%s", message)}
+		return SourceDiagnosticError{Path: metadata.SourcePath, Code: "MCL-CRD", Message: message, Span: metadata.Span, Related: related, OmitSourceSnippet: metadata.OmitSourceSnippet || anyRedacted, Cause: fmt.Errorf("%s", message)}
 	}
 	if len(related) != 0 {
-		return SourceDiagnosticError{Code: "MCL-CRD", Message: message, Related: related, OmitSourceSnippet: value.Metadata().OmitSourceSnippet, Cause: fmt.Errorf("%s", message)}
+		return SourceDiagnosticError{Code: "MCL-CRD", Message: message, Related: related, OmitSourceSnippet: value.Metadata().OmitSourceSnippet || anyRedacted, Cause: fmt.Errorf("%s", message)}
 	}
 
 	return fmt.Errorf("%s", message)
-}
-
-func customResourceRuntimeFieldValue(value RuntimeValue, path string) (RuntimeValue, []SourceDiagnosticLocation) {
-	return customResourceRuntimeFieldValueAtPath(value, customResourceFieldPath(path))
 }
 
 func customResourceRuntimeFieldValueAtPath(value RuntimeValue, path []string) (RuntimeValue, []SourceDiagnosticLocation) {
@@ -635,12 +639,16 @@ func runtimeValueAsKubernetesJSON(value RuntimeValue) (any, error) {
 	case Bool:
 		return value.BoolValue(), nil
 	case Integer:
+		displayValue := value.TextValue()
+		if value.Metadata().OmitSourceSnippet {
+			displayValue = redactedValidationValue
+		}
 		if _, err := parseRuntimeInteger(value.TextValue()); err != nil {
-			return nil, fmt.Errorf("integer %q exceeds the %d-digit limit", value.TextValue(), maxNumericCoefficientDigits)
+			return nil, fmt.Errorf("integer %q exceeds the %d-digit limit", displayValue, maxNumericCoefficientDigits)
 		}
 		converted, err := strconv.ParseInt(value.TextValue(), 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("integer %q is outside Kubernetes' supported range", value.TextValue())
+			return nil, fmt.Errorf("integer %q is outside Kubernetes' supported range", displayValue)
 		}
 
 		return converted, nil
