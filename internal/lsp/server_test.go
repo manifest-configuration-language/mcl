@@ -855,3 +855,61 @@ func TestExportRenameFallsBackToWorkspaceSnapshotWithoutFileWatchSupport(t *test
 		t.Fatalf("snapshot fallback kept stale importer references: %#v", second.Changes)
 	}
 }
+
+func TestDiagnosticsBinaryUnionAndCoalesceParity(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name     string
+		source   string
+		wantDiag bool
+	}{
+		{
+			name: "same-binding union and coalesce",
+			source: `fn double(x: Int | Decimal) -> Int | Decimal = x + x
+let fallback: Int = 1 ?? "fallback"
+emit double(2)
+emit fallback
+`,
+			wantDiag: false,
+		},
+		{
+			name: "independent union operands rejected",
+			source: `fn add(x: Int | Decimal, y: Int | Decimal) -> Int | Decimal = x + y
+emit add(1, 2.0)
+`,
+			wantDiag: true,
+		},
+		{
+			name:     "invalid coalesce RHS rejected",
+			source:   "emit 1 ?? (1 + \"bad\")\n",
+			wantDiag: true,
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			entryPath := filepath.Join(root, "main.mcl")
+			if err := os.WriteFile(entryPath, []byte(testCase.source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			uri := (&url.URL{Scheme: uriSchemeFile, Path: filepath.ToSlash(entryPath)}).String()
+			s := server{
+				documents:      map[string]documentState{uri: {Text: testCase.source}},
+				workspaceRoots: []string{root},
+			}
+			diagnostics := s.diagnosticsForDocument(t.Context(), uri, testCase.source, true)
+			hasError := false
+			for _, item := range diagnostics {
+				if item.Severity == 1 {
+					hasError = true
+					break
+				}
+			}
+			if hasError != testCase.wantDiag {
+				t.Fatalf("diagnosticsForDocument() hasError = %v (diagnostics=%#v), wantDiag = %v", hasError, diagnostics, testCase.wantDiag)
+			}
+		})
+	}
+}

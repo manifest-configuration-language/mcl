@@ -351,3 +351,48 @@ emit cm
 		t.Fatal("run(update --operation bogus) succeeded for unknown operation")
 	}
 }
+
+func TestCheckBinaryUnionAndCoalesceParity(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name    string
+		source  string
+		wantErr bool
+	}{
+		{
+			name: "same-binding union and coalesce",
+			source: `fn double(x: Int | Decimal) -> Int | Decimal = x + x
+let fallback: Int = 1 ?? "fallback"
+emit double(2)
+emit fallback
+`,
+			wantErr: false,
+		},
+		{
+			name: "independent union operands rejected",
+			source: `fn add(x: Int | Decimal, y: Int | Decimal) -> Int | Decimal = x + y
+emit add(1, 2.0)
+`,
+			wantErr: true,
+		},
+		{
+			name:    "invalid coalesce RHS rejected",
+			source:  "emit 1 ?? (1 + \"bad\")\n",
+			wantErr: true,
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			entryPath := filepath.Join(t.TempDir(), "main.mcl")
+			if err := os.WriteFile(entryPath, []byte(testCase.source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := run(t.Context(), []string{"check", entryPath})
+			if (err != nil) != testCase.wantErr {
+				t.Fatalf("run(check) error = %v, wantErr = %v", err, testCase.wantErr)
+			}
+		})
+	}
+}

@@ -138,10 +138,13 @@ func inferStaticExprAnalysis(expression Expr, bindings map[string]TypeAnalysis, 
 				return TypeAnalysis{}, false, errors.Join(leftErr, rightErr)
 			}
 			if node.Operator == "??" {
-				leftType, leftTypeKnown := removeNullStaticType(left.Type)
-				if leftKnown && leftTypeKnown && leftType.Name == typeNull {
+				leftType, hasNull, leftTypeKnown := removeNullFromResolvedType(left.Type, types)
+				switch {
+				case leftKnown && leftTypeKnown && !hasNull && leftType.Name != typeAny:
+					analysis.Facts = left.Facts
+				case leftKnown && leftTypeKnown && leftType.Name == typeNull:
 					analysis.Facts = right.Facts
-				} else if leftKnown && rightKnown {
+				case leftKnown && rightKnown:
 					analysis.Facts = joinTypeAnalysisFacts(left.Facts, right.Facts)
 				}
 			} else if leftKnown && rightKnown && left.Type.Name == typeString && right.Type.Name == typeString && left.Facts.ConstantStringKnown && right.Facts.ConstantStringKnown {
@@ -1248,224 +1251,20 @@ func inferStaticExprBinary(expression Expr, bindings map[string]TypeAnalysis, ty
 	if err != nil {
 		return ResolvedType{}, false, err
 	}
-	if leftKnown {
-		left, leftKnown = resolveStaticAlias(left, types, make(map[string]bool))
-	}
-	if rightKnown {
-		right, rightKnown = resolveStaticAlias(right, types, make(map[string]bool))
-	}
-	sameOperand := isStaticNarrowingTarget(node.Left) && isStaticNarrowingTarget(node.Right) && node.Left.(interface{ ExprSpan() SourceSpan }) != nil && staticNarrowingName(node.Left) == staticNarrowingName(node.Right) && fmt.Sprintf("%T", node.Left) == fmt.Sprintf("%T", node.Right)
-	if len(left.Options) > 0 || len(right.Options) > 0 {
-		return inferStaticUnionBinary(operator.token(), left, right, sameOperand, types)
-	}
-	switch operator {
-	case typedOperatorAnd, typedOperatorOr:
-		for _, operand := range []struct {
-			typeExpr ResolvedType
-			known    bool
-		}{{left, leftKnown}, {right, rightKnown}} {
-			if !operand.known {
-				continue
-			}
-			matches, compatible := staticTypeAssignable(operand.typeExpr, ResolvedType{Name: typeBool}, types)
-			if compatible && !matches {
-				return ResolvedType{}, false, fmt.Errorf("%s expects Bool operands", operator.token())
-			}
-		}
-
-		return ResolvedType{Name: typeBool}, true, nil
-	case typedOperatorEqual, typedOperatorNotEqual:
-		return ResolvedType{Name: typeBool}, true, nil
-	case typedOperatorLess, typedOperatorLessEqual, typedOperatorGreater, typedOperatorGreaterEqual:
-		if leftKnown && rightKnown && sameOperand {
-			if _, valid := staticSameOperandResultType(left, types, func(option ResolvedType) bool {
-				return option.Name == typeInt || option.Name == typeDecimal || option.Name == typeString
-			}); valid {
-				return ResolvedType{Name: typeBool}, true, nil
-			}
-		}
-		if leftKnown && left.Name != typeInt && left.Name != typeDecimal && left.Name != typeString {
-			return ResolvedType{}, false, fmt.Errorf("%s values cannot be ordered", staticTypeName(left))
-		}
-		if rightKnown && right.Name != typeInt && right.Name != typeDecimal && right.Name != typeString {
-			return ResolvedType{}, false, fmt.Errorf("%s values cannot be ordered", staticTypeName(right))
-		}
-		if leftKnown && rightKnown && len(left.Options) == 0 && len(right.Options) == 0 && !semtypes.Equal(left, right) {
-			return ResolvedType{}, false, fmt.Errorf("cannot compare %s with %s", staticTypeName(left), staticTypeName(right))
-		}
-
-		return ResolvedType{Name: typeBool}, true, nil
-	case typedOperatorIn:
-		if rightKnown {
-			container, known := resolveStaticAlias(right, types, make(map[string]bool))
-			isContainer, _ := staticMembershipContainer(container, types)
-			if known && !isContainer {
-				return ResolvedType{}, false, fmt.Errorf("in expects a List or Map on the right, got %s", staticTypeName(container))
-			}
-			if known && leftKnown {
-				options, optionsKnown := flattenStaticTypeOptions(container, types)
-				if !optionsKnown {
-					return ResolvedType{}, false, nil
-				}
-				for _, option := range options {
-					if option.Name == typeNode && len(option.Arguments) == 1 {
-						option = option.Arguments[0]
-					}
-					var expected ResolvedType
-					isMapOption := false
-					switch {
-					case option.Name == typeList:
-						if option.Element == nil {
-							continue
-						}
-						expected = *option.Element
-					case option.Name == typeMap || option.Fields != nil || option.OpenRecord:
-						expected = ResolvedType{Name: typeString}
-						isMapOption = true
-					default:
-						continue
-					}
-					matches, compatible := staticTypeAssignable(left, expected, types)
-					if compatible && !matches {
-						if isMapOption {
-							return ResolvedType{}, false, errors.New("map membership expects a String key")
-						}
-
-						return ResolvedType{}, false, fmt.Errorf("list membership expects %s, got %s", staticTypeName(expected), staticTypeName(left))
-					}
-				}
-			}
-		}
-
-		return ResolvedType{Name: typeBool}, true, nil
-	case typedOperatorCoalesce:
-		if leftKnown {
-			withoutNull, hasNull := removeNullStaticType(left)
-			if !hasNull {
-				return withoutNull, true, nil
-			}
-			if withoutNull.Name == typeNull {
-				return right, rightKnown, nil
-			}
-			if !rightKnown {
-				return ResolvedType{}, false, nil
-			}
-
-			return joinStaticTypes(withoutNull, right), true, nil
-		}
-	case typedOperatorAdd:
-		if leftKnown && rightKnown {
-			switch {
-			case left.Name == typeAny && (right.Name == typeString || right.Name == typeInt || right.Name == typeDecimal):
-				return right, true, nil
-			case right.Name == typeAny && (left.Name == typeString || left.Name == typeInt || left.Name == typeDecimal):
-				return left, true, nil
-			case left.Name == typeAny && right.Name == typeAny:
-				return ResolvedType{Name: typeAny}, true, nil
-			}
-		}
-		if leftKnown && left.Name != typeString && left.Name != typeInt && left.Name != typeDecimal {
-			return ResolvedType{}, false, errors.New("operator + expects two numeric operands of the same type or two String operands")
-		}
-		if rightKnown && right.Name != typeString && right.Name != typeInt && right.Name != typeDecimal {
-			return ResolvedType{}, false, errors.New("operator + expects two numeric operands of the same type or two String operands")
-		}
-		if !leftKnown || !rightKnown {
-			return ResolvedType{}, false, nil
-		}
-		if sameOperand {
-			if result, valid := staticSameOperandResultType(left, types, func(option ResolvedType) bool {
-				return option.Name == typeString || option.Name == typeInt || option.Name == typeDecimal
-			}); valid {
-				return result, true, nil
-			}
-		}
-		if left.Name == typeString && right.Name == typeString {
-			return ResolvedType{Name: typeString}, true, nil
-		}
-		if left.Name == typeInt && right.Name == typeInt {
-			return ResolvedType{Name: typeInt}, true, nil
-		}
-		if left.Name == typeDecimal && right.Name == typeDecimal {
-			return ResolvedType{Name: typeDecimal}, true, nil
-		}
-
-		return ResolvedType{}, false, errors.New("operator + expects two numeric operands of the same type or two String operands")
-	case typedOperatorSubtract, typedOperatorMultiply, typedOperatorDivide, typedOperatorModulo:
-		if leftKnown && rightKnown && sameOperand {
-			if result, valid := staticSameOperandResultType(left, types, func(option ResolvedType) bool {
-				return option.Name == typeInt || option.Name == typeDecimal
-			}); valid {
-				return result, true, nil
-			}
-		}
-		if leftKnown && left.Name != typeInt && left.Name != typeDecimal || rightKnown && right.Name != typeInt && right.Name != typeDecimal {
-			return ResolvedType{}, false, fmt.Errorf("operator %s expects numeric operands (Int or Decimal)", operator.token())
-		}
-		if leftKnown && rightKnown {
-			if left.Name != right.Name {
-				return ResolvedType{}, false, fmt.Errorf("operator %s expects operands of the same numeric type", operator.token())
-			}
-
-			return ResolvedType{Name: left.Name}, true, nil
-		}
+	checked, err := checkStaticBinaryOperator(staticBinaryCheckRequest{
+		operator:    operator,
+		left:        left,
+		leftKnown:   leftKnown,
+		right:       right,
+		rightKnown:  rightKnown,
+		sameOperand: sameStaticBinaryReference(node.Left, node.Right, bindings),
+		types:       types,
+	})
+	if err != nil {
+		return ResolvedType{}, false, err
 	}
 
-	return ResolvedType{}, false, nil
-}
-
-func inferStaticUnionBinary(operator string, left, right ResolvedType, sameOperand bool, types map[string]ResolvedType) (ResolvedType, bool, error) {
-	leftOptions, leftKnown := flattenStaticTypeOptions(left, types)
-	rightOptions, rightKnown := flattenStaticTypeOptions(right, types)
-	if !leftKnown || !rightKnown {
-		return ResolvedType{}, false, nil
-	}
-	if sameOperand {
-		if !semtypes.Equal(left, right) || len(leftOptions) != len(rightOptions) {
-			return ResolvedType{}, false, nil
-		}
-		rightOptions = leftOptions
-	}
-	var result ResolvedType
-	resultKnown := false
-	unknownCombination := false
-	for leftIndex, leftOption := range leftOptions {
-		for rightIndex, rightOption := range rightOptions {
-			if sameOperand && leftIndex != rightIndex {
-				continue
-			}
-			leftName, rightName := "left", "right"
-			if sameOperand {
-				leftName, rightName = "operand", "operand"
-			}
-			leftExpression := &ReferenceExpr{Name: leftName}
-			rightExpression := &ReferenceExpr{Name: rightName}
-			inferred, known, err := inferStaticExprBinary(
-				&BinaryExpr{Operator: operator, Left: leftExpression, Right: rightExpression},
-				map[string]TypeAnalysis{leftName: {Type: leftOption}, rightName: {Type: rightOption}},
-				types,
-			)
-			if err != nil {
-				return ResolvedType{}, false, err
-			}
-			if !known {
-				unknownCombination = true
-
-				continue
-			}
-			if !resultKnown {
-				result = inferred
-				resultKnown = true
-			} else {
-				result = joinStaticTypes(result, inferred)
-			}
-		}
-	}
-	if unknownCombination {
-		return ResolvedType{}, false, nil
-	}
-
-	return result, staticTypeIsKnown(result), nil
+	return checked.resultType, checked.known, nil
 }
 
 func flattenStaticTypeOptions(typeExpr ResolvedType, types map[string]ResolvedType) ([]ResolvedType, bool) {

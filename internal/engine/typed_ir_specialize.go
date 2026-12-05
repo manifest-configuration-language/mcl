@@ -163,11 +163,22 @@ func specializeTypedExpression(expression typedExpression, substitutions map[str
 		if isLambdaTypeVariable(expression.left.resolvedType) || isLambdaTypeVariable(expression.right.resolvedType) {
 			break
 		}
-		resultType, valid := specializedBinaryResultType(expression.operator, expression.left.resolvedType, expression.right.resolvedType, types)
-		if !valid {
+		checked, err := checkStaticBinaryOperator(staticBinaryCheckRequest{
+			operator:    expression.operator,
+			left:        expression.left.resolvedType,
+			leftKnown:   true,
+			right:       expression.right.resolvedType,
+			rightKnown:  true,
+			sameOperand: expression.sameBinaryOperand,
+			types:       types,
+		})
+		if err != nil {
+			return typedExpression{}, err
+		}
+		if !checked.known {
 			return typedExpression{}, fmt.Errorf("operator %s does not accept %s and %s", expression.operator.token(), staticTypeName(expression.left.resolvedType), staticTypeName(expression.right.resolvedType))
 		}
-		expression.resolvedType = resultType
+		expression.resolvedType = checked.resultType
 	case typedExpressionConditional:
 		if expression.condition == nil || expression.thenBranch == nil || expression.elseBranch == nil || !isStaticallyAssignable(*expression.condition, ResolvedType{Name: typeBool}, types) {
 			if expression.condition != nil && isLambdaTypeVariable(expression.condition.resolvedType) && expression.thenBranch != nil && expression.elseBranch != nil {
@@ -287,52 +298,4 @@ func specializedReferenceType(reference string, base ResolvedType, types map[str
 
 func isStaticallyAssignable(expression typedExpression, expected ResolvedType, types map[string]ResolvedType) bool {
 	return staticTypeCompatibility(expression.resolvedType, expected, types).isAssignable()
-}
-
-func specializedBinaryResultType(operator typedOperator, left, right ResolvedType, types map[string]ResolvedType) (ResolvedType, bool) {
-	if isLogicalOperator(operator) {
-		return ResolvedType{Name: typeBool}, isStaticallyAssignable(typedExpression{resolvedType: left}, ResolvedType{Name: typeBool}, types) && isStaticallyAssignable(typedExpression{resolvedType: right}, ResolvedType{Name: typeBool}, types)
-	}
-	if isBooleanComparisonOperator(operator) {
-		return ResolvedType{Name: typeBool}, validTypedBinaryTypes(operator, ResolvedType{Name: typeBool}, left, right, types)
-	}
-	left, leftKnown := resolveStaticAlias(left, types, make(map[string]bool))
-	right, rightKnown := resolveStaticAlias(right, types, make(map[string]bool))
-	if !leftKnown || !rightKnown {
-		return ResolvedType{}, false
-	}
-	if operator == typedOperatorCoalesce {
-		withoutNull, hasNull := removeNullStaticType(left)
-		if !hasNull {
-			return withoutNull, true
-		}
-		if withoutNull.Name == typeNull {
-			return right, true
-		}
-
-		return joinStaticTypes(withoutNull, right), true
-	}
-	if operator == typedOperatorAdd && left.Name == typeString && right.Name == typeString {
-		return ResolvedType{Name: typeString}, true
-	}
-	if operator == typedOperatorAdd && (left.Name == typeAny || right.Name == typeAny) {
-		for _, operand := range []ResolvedType{left, right} {
-			if operand.Name != typeAny && operand.Name != typeString && operand.Name != typeInt && operand.Name != typeDecimal {
-				return ResolvedType{}, false
-			}
-		}
-		if left.Name == typeAny && right.Name == typeAny {
-			return ResolvedType{Name: typeAny}, true
-		}
-		if left.Name == typeAny {
-			return right, true
-		}
-
-		return left, true
-	}
-	if left.Name == right.Name && (left.Name == typeInt || left.Name == typeDecimal) && isArithmeticOperator(operator) {
-		return left, true
-	}
-
-	return ResolvedType{}, false
 }

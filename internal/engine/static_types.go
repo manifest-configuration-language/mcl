@@ -231,27 +231,6 @@ func inferStaticOptionalReference(text string, bindings map[string]TypeAnalysis,
 	return joinStaticTypes(current, ResolvedType{Name: typeNull}), true, nil
 }
 
-func staticSameOperandResultType(typeExpr ResolvedType, types map[string]ResolvedType, valid func(ResolvedType) bool) (ResolvedType, bool) {
-	options := typeExpr.Options
-	if len(options) == 0 {
-		options = []ResolvedType{typeExpr}
-	}
-	var result ResolvedType
-	for index, option := range options {
-		resolved, known := resolveStaticAlias(option, types, make(map[string]bool))
-		if !known || len(resolved.Options) != 0 || !valid(resolved) {
-			return ResolvedType{}, false
-		}
-		if index == 0 {
-			result = resolved
-		} else {
-			result = joinStaticTypes(result, resolved)
-		}
-	}
-
-	return result, len(options) != 0
-}
-
 func removeNullStaticType(typeExpr ResolvedType) (ResolvedType, bool) {
 	if len(typeExpr.Options) == 0 {
 		return typeExpr, typeExpr.Name == typeNull

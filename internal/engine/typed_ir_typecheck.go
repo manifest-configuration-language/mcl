@@ -416,26 +416,47 @@ func typeBinaryExpression(node *BinaryExpr, inferred ResolvedType, context typed
 		return typedExpression{}, false
 	}
 	rightType, rightKnown, err := context.inferType(node.Right)
-	if err != nil || !rightKnown {
+	if err != nil {
+		return typedExpression{}, false
+	}
+	if !rightKnown && operator != typedOperatorCoalesce {
 		return typedExpression{}, false
 	}
 	if operator == typedOperatorCoalesce {
-		leftWithoutNull, hasNull := removeNullStaticType(leftType)
-		if hasNull {
+		leftWithoutNull, hasNull, _ := removeNullFromResolvedType(leftType, context.types)
+		if hasNull && leftWithoutNull.Name != typeNull {
 			switch node.Right.(type) {
 			case *EmptyListExpr:
 				if _, isList := staticListElement(leftWithoutNull, context.types); isList {
 					rightType = leftWithoutNull
+					rightKnown = true
 				}
 			case *EmptyMapExpr:
 				if isStaticMapType(leftWithoutNull, context.types) {
 					rightType = leftWithoutNull
+					rightKnown = true
 				}
 			}
 		}
 	}
-	if !validTypedBinaryTypes(operator, inferred, leftType, rightType, context.types) {
+	sameOperand := sameStaticBinaryReference(node.Left, node.Right, context.staticTypes)
+	checked, err := checkStaticBinaryOperator(staticBinaryCheckRequest{
+		operator:    operator,
+		left:        leftType,
+		leftKnown:   true,
+		right:       rightType,
+		rightKnown:  rightKnown,
+		sameOperand: sameOperand,
+		types:       context.types,
+	})
+	if err != nil || !checked.known {
 		return typedExpression{}, false
+	}
+	if staticTypeCompatibility(checked.resultType, inferred, context.types).isDefinitelyIncompatible() {
+		return typedExpression{}, false
+	}
+	if !rightKnown {
+		rightType = ResolvedType{Name: typeAny}
 	}
 	left, leftOK := typeExpression(node.Left, leftType, context)
 	right, rightOK := typeExpression(node.Right, rightType, context)
@@ -443,7 +464,10 @@ func typeBinaryExpression(node *BinaryExpr, inferred ResolvedType, context typed
 		return typedExpression{}, false
 	}
 
-	return typedExpression{kind: typedExpressionBinary, span: node.Span, operator: operator, left: &left, right: &right}, true
+	return typedExpression{
+		kind: typedExpressionBinary, span: node.Span, operator: operator,
+		sameBinaryOperand: sameOperand, left: &left, right: &right,
+	}, true
 }
 
 func typeLambdaExpression(expression Expr, inferred ResolvedType, context typedEvaluationContext) (typedExpression, bool) {
@@ -615,7 +639,10 @@ func typeGenericLambdaBody(expression Expr, context typedEvaluationContext) (typ
 			typ = rightType
 		}
 
-		return typedExpression{kind: typedExpressionBinary, span: node.Span, resolvedType: typ, operator: operator, left: &left, right: &right}, typ, true
+		return typedExpression{
+			kind: typedExpressionBinary, span: node.Span, resolvedType: typ, operator: operator,
+			sameBinaryOperand: sameStaticBinaryReference(node.Left, node.Right, context.staticTypes), left: &left, right: &right,
+		}, typ, true
 	case *ConditionalExpr:
 		condition, _, conditionOK := typeGenericLambdaBody(node.Condition, context)
 		thenBranch, thenType, thenOK := typeGenericLambdaBody(node.Then, context)

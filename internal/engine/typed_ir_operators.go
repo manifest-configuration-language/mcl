@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+
+	semtypes "github.com/manifest-configuration-language/mcl/internal/types"
 )
 
 func typedOperatorFromToken(token string) (typedOperator, bool) {
@@ -100,103 +102,276 @@ func isOrderedComparisonOperator(operator typedOperator) bool {
 	return operator == typedOperatorLess || operator == typedOperatorLessEqual || operator == typedOperatorGreater || operator == typedOperatorGreaterEqual
 }
 
-func isOrderedPrimitiveType(kind typedScalarKind) bool {
-	return kind == typedScalarInt || kind == typedScalarDecimal || kind == typedScalarString
+type staticBinaryCheckRequest struct {
+	operator    typedOperator
+	left        ResolvedType
+	leftKnown   bool
+	right       ResolvedType
+	rightKnown  bool
+	sameOperand bool
+	types       map[string]ResolvedType
 }
 
-func validTypedBinaryTypes(operator typedOperator, inferred, left, right ResolvedType, types map[string]ResolvedType) bool {
-	if operator != typedOperatorCoalesce {
-		leftOptions, leftKnown := flattenStaticTypeOptions(left, types)
-		rightOptions, rightKnown := flattenStaticTypeOptions(right, types)
-		if leftKnown && rightKnown && (len(leftOptions) > 1 || len(rightOptions) > 1) {
-			for _, leftOption := range leftOptions {
-				for _, rightOption := range rightOptions {
-					if !validTypedBinaryTypesCore(operator, inferred, leftOption, rightOption, types) {
-						return false
+type staticBinaryCheckResult struct {
+	resultType ResolvedType
+	known      bool
+}
+
+func sameStaticBinaryReference(left, right Expr, bindings map[string]TypeAnalysis) bool {
+	if !isStaticNarrowingTarget(left) || !isStaticNarrowingTarget(right) {
+		return false
+	}
+	leftName, rightName := staticNarrowingName(left), staticNarrowingName(right)
+	if leftName == "" || leftName != rightName {
+		return false
+	}
+	switch left.(type) {
+	case *ReferenceExpr:
+		if _, isRef := right.(*ReferenceExpr); !isRef {
+			return false
+		}
+	case *OptionalReferenceExpr:
+		if _, isOpt := right.(*OptionalReferenceExpr); !isOpt {
+			return false
+		}
+	default:
+		return false
+	}
+	_, resolved := bindings[referenceRoot(leftName)]
+
+	return resolved
+}
+
+func removeNullFromResolvedType(typeExpr ResolvedType, types map[string]ResolvedType) (ResolvedType, bool, bool) {
+	options, known := flattenStaticTypeOptions(typeExpr, types)
+	if !known {
+		withoutNull, hasNull := removeNullStaticType(typeExpr)
+
+		return withoutNull, hasNull, false
+	}
+	hasNull := false
+	nonNull := make([]ResolvedType, 0, len(options))
+	for _, option := range options {
+		if option.Name == typeNull && len(option.Options) == 0 {
+			hasNull = true
+
+			continue
+		}
+		nonNull = append(nonNull, option)
+	}
+	if len(nonNull) == 0 {
+		return ResolvedType{Name: typeNull}, hasNull, true
+	}
+	result := nonNull[0]
+	for _, option := range nonNull[1:] {
+		result = joinStaticTypes(result, option)
+	}
+
+	return result, hasNull, true
+}
+
+func checkStaticBinaryOperator(request staticBinaryCheckRequest) (staticBinaryCheckResult, error) {
+	left, leftKnown := request.left, request.leftKnown
+	if leftKnown {
+		left, leftKnown = resolveStaticAlias(left, request.types, make(map[string]bool))
+	}
+	right, rightKnown := request.right, request.rightKnown
+	if rightKnown {
+		right, rightKnown = resolveStaticAlias(right, request.types, make(map[string]bool))
+	}
+	if request.operator == typedOperatorCoalesce {
+		if !leftKnown || containsLambdaTypeVariableType(left) {
+			return staticBinaryCheckResult{}, nil
+		}
+		withoutNull, hasNull, _ := removeNullFromResolvedType(left, request.types)
+		if !hasNull {
+			return staticBinaryCheckResult{resultType: withoutNull, known: true}, nil
+		}
+		if withoutNull.Name == typeNull {
+			return staticBinaryCheckResult{resultType: right, known: rightKnown}, nil
+		}
+		if !rightKnown {
+			return staticBinaryCheckResult{}, nil
+		}
+
+		return staticBinaryCheckResult{resultType: joinStaticTypes(withoutNull, right), known: true}, nil
+	}
+	if (leftKnown && len(left.Options) > 0) || (rightKnown && len(right.Options) > 0) {
+		return checkStaticUnionBinaryOperator(request.operator, left, leftKnown, right, rightKnown, request.sameOperand, request.types)
+	}
+
+	return checkStaticBinaryCore(request.operator, left, leftKnown, right, rightKnown, request.types)
+}
+
+func checkStaticUnionBinaryOperator(
+	operator typedOperator,
+	left ResolvedType,
+	leftKnown bool,
+	right ResolvedType,
+	rightKnown bool,
+	sameOperand bool,
+	types map[string]ResolvedType,
+) (staticBinaryCheckResult, error) {
+	leftOptions := []ResolvedType{{}}
+	if leftKnown {
+		var ok bool
+		leftOptions, ok = flattenStaticTypeOptions(left, types)
+		if !ok {
+			return staticBinaryCheckResult{}, nil
+		}
+	}
+	rightOptions := []ResolvedType{{}}
+	if rightKnown {
+		var ok bool
+		rightOptions, ok = flattenStaticTypeOptions(right, types)
+		if !ok {
+			return staticBinaryCheckResult{}, nil
+		}
+	}
+	correlateSameOperand := sameOperand && leftKnown && rightKnown && semtypes.Equal(left, right) && len(leftOptions) == len(rightOptions)
+	var result ResolvedType
+	resultKnown := false
+	unknownCombination := false
+	for leftIndex, leftOption := range leftOptions {
+		for rightIndex, rightOption := range rightOptions {
+			if correlateSameOperand && leftIndex != rightIndex {
+				continue
+			}
+			checked, err := checkStaticBinaryCore(operator, leftOption, leftKnown, rightOption, rightKnown, types)
+			if err != nil {
+				return staticBinaryCheckResult{}, err
+			}
+			if !checked.known {
+				unknownCombination = true
+
+				continue
+			}
+			if !resultKnown {
+				result = checked.resultType
+				resultKnown = true
+			} else {
+				result = joinStaticTypes(result, checked.resultType)
+			}
+		}
+	}
+	if unknownCombination {
+		return staticBinaryCheckResult{}, nil
+	}
+
+	return staticBinaryCheckResult{resultType: result, known: staticTypeIsKnown(result)}, nil
+}
+
+func checkStaticBinaryCore(
+	operator typedOperator,
+	left ResolvedType,
+	leftKnown bool,
+	right ResolvedType,
+	rightKnown bool,
+	types map[string]ResolvedType,
+) (staticBinaryCheckResult, error) {
+	if isLogicalOperator(operator) {
+		for _, operand := range []struct {
+			typeExpr ResolvedType
+			known    bool
+		}{{left, leftKnown}, {right, rightKnown}} {
+			if !operand.known {
+				continue
+			}
+			matches, compatible := staticTypeAssignable(operand.typeExpr, ResolvedType{Name: typeBool}, types)
+			if compatible && !matches {
+				return staticBinaryCheckResult{}, fmt.Errorf("%s expects Bool operands", operator.token())
+			}
+		}
+
+		return staticBinaryCheckResult{resultType: ResolvedType{Name: typeBool}, known: true}, nil
+	}
+	if operator == typedOperatorEqual || operator == typedOperatorNotEqual {
+		return staticBinaryCheckResult{resultType: ResolvedType{Name: typeBool}, known: true}, nil
+	}
+	if isOrderedComparisonOperator(operator) {
+		if leftKnown && left.Name != typeInt && left.Name != typeDecimal && left.Name != typeString {
+			return staticBinaryCheckResult{}, fmt.Errorf("%s values cannot be ordered", staticTypeName(left))
+		}
+		if rightKnown && right.Name != typeInt && right.Name != typeDecimal && right.Name != typeString {
+			return staticBinaryCheckResult{}, fmt.Errorf("%s values cannot be ordered", staticTypeName(right))
+		}
+		if leftKnown && rightKnown && left.Name != right.Name {
+			return staticBinaryCheckResult{}, fmt.Errorf("cannot compare %s with %s", staticTypeName(left), staticTypeName(right))
+		}
+
+		return staticBinaryCheckResult{resultType: ResolvedType{Name: typeBool}, known: true}, nil
+	}
+	if operator == typedOperatorIn {
+		if rightKnown {
+			isContainer, _ := staticMembershipContainer(right, types)
+			if !isContainer {
+				return staticBinaryCheckResult{}, fmt.Errorf("in expects a List or Map on the right, got %s", staticTypeName(right))
+			}
+			if leftKnown {
+				container := right
+				if container.Name == typeNode && len(container.Arguments) == 1 {
+					container = container.Arguments[0]
+				}
+				switch {
+				case container.Name == typeList:
+					if container.Element != nil {
+						matches, compatible := staticTypeAssignable(left, *container.Element, types)
+						if compatible && !matches {
+							return staticBinaryCheckResult{}, fmt.Errorf("list membership expects %s, got %s", staticTypeName(*container.Element), staticTypeName(left))
+						}
+					}
+				case container.Name == typeMap || container.Fields != nil || container.OpenRecord:
+					matches, compatible := staticTypeAssignable(left, ResolvedType{Name: typeString}, types)
+					if compatible && !matches {
+						return staticBinaryCheckResult{}, errors.New("map membership expects a String key")
 					}
 				}
 			}
-
-			return true
 		}
+
+		return staticBinaryCheckResult{resultType: ResolvedType{Name: typeBool}, known: true}, nil
 	}
-
-	return validTypedBinaryTypesCore(operator, inferred, left, right, types)
-}
-
-func validTypedBinaryTypesCore(operator typedOperator, inferred, left, right ResolvedType, types map[string]ResolvedType) bool {
-	if isLogicalOperator(operator) {
-		for _, operand := range []ResolvedType{left, right} {
-			if !staticTypeCompatibility(operand, ResolvedType{Name: typeBool}, types).isAssignable() {
-				return false
+	if operator == typedOperatorAdd {
+		if leftKnown && rightKnown {
+			switch {
+			case left.Name == typeAny && (right.Name == typeString || right.Name == typeInt || right.Name == typeDecimal):
+				return staticBinaryCheckResult{resultType: right, known: true}, nil
+			case right.Name == typeAny && (left.Name == typeString || left.Name == typeInt || left.Name == typeDecimal):
+				return staticBinaryCheckResult{resultType: left, known: true}, nil
+			case left.Name == typeAny && right.Name == typeAny:
+				return staticBinaryCheckResult{resultType: ResolvedType{Name: typeAny}, known: true}, nil
 			}
 		}
-
-		return staticTypeCompatibility(ResolvedType{Name: typeBool}, inferred, types).isAssignable()
-	}
-	if operator == typedOperatorIn {
-		if !staticTypeCompatibility(ResolvedType{Name: typeBool}, inferred, types).isAssignable() {
-			return false
+		if leftKnown && left.Name != typeAny && left.Name != typeString && left.Name != typeInt && left.Name != typeDecimal {
+			return staticBinaryCheckResult{}, errors.New("operator + expects two numeric operands of the same type or two String operands")
 		}
-		if _, isList := staticListElement(right, types); isList {
-			return true
+		if rightKnown && right.Name != typeAny && right.Name != typeString && right.Name != typeInt && right.Name != typeDecimal {
+			return staticBinaryCheckResult{}, errors.New("operator + expects two numeric operands of the same type or two String operands")
 		}
-		if !isStaticMapType(right, types) {
-			return false
+		if !leftKnown || !rightKnown {
+			return staticBinaryCheckResult{}, nil
 		}
-
-		return staticTypeCompatibility(left, ResolvedType{Name: typeString}, types).isAssignable()
-	}
-	if operator == typedOperatorCoalesce {
-		left, hasNull := removeNullStaticType(left)
-		for _, operand := range []ResolvedType{left, right} {
-			if hasNull && operand.Name == typeNull {
-				continue
-			}
-			if !staticTypeCompatibility(operand, inferred, types).isAssignable() {
-				return false
-			}
+		if left.Name == right.Name && (left.Name == typeString || left.Name == typeInt || left.Name == typeDecimal) {
+			return staticBinaryCheckResult{resultType: ResolvedType{Name: left.Name}, known: true}, nil
 		}
 
-		return true
+		return staticBinaryCheckResult{}, errors.New("operator + expects two numeric operands of the same type or two String operands")
 	}
-	leftResolved, leftKnown := resolveStaticAlias(left, types, make(map[string]bool))
-	rightResolved, rightKnown := resolveStaticAlias(right, types, make(map[string]bool))
-	if !leftKnown || !rightKnown {
-		return false
-	}
-	if isOrderedComparisonOperator(operator) {
-		leftScalar, leftIsScalar := typedScalarTypeFromTypeExpr(leftResolved)
-		rightScalar, rightIsScalar := typedScalarTypeFromTypeExpr(rightResolved)
-
-		return staticTypeCompatibility(ResolvedType{Name: typeBool}, inferred, types).isAssignable() && leftIsScalar && rightIsScalar && leftScalar.kind == rightScalar.kind && isOrderedPrimitiveType(leftScalar.kind)
-	}
-	if operator == typedOperatorEqual || operator == typedOperatorNotEqual {
-		return staticTypeCompatibility(ResolvedType{Name: typeBool}, inferred, types).isAssignable()
-	}
-	if operator == typedOperatorAdd && leftResolved.Name == typeString && rightResolved.Name == typeString {
-		return true
-	}
-	if operator == typedOperatorAdd && (leftResolved.Name == typeAny || rightResolved.Name == typeAny) {
-		for _, operand := range []ResolvedType{leftResolved, rightResolved} {
-			if operand.Name != typeAny && operand.Name != typeString && operand.Name != typeInt && operand.Name != typeDecimal {
-				return false
-			}
+	if isArithmeticOperator(operator) {
+		if leftKnown && left.Name != typeInt && left.Name != typeDecimal || rightKnown && right.Name != typeInt && right.Name != typeDecimal {
+			return staticBinaryCheckResult{}, fmt.Errorf("operator %s expects numeric operands (Int or Decimal)", operator.token())
+		}
+		if !leftKnown || !rightKnown {
+			return staticBinaryCheckResult{}, nil
+		}
+		if left.Name != right.Name {
+			return staticBinaryCheckResult{}, fmt.Errorf("operator %s expects operands of the same numeric type", operator.token())
 		}
 
-		return true
-	}
-	if !isArithmeticOperator(operator) {
-		return false
+		return staticBinaryCheckResult{resultType: ResolvedType{Name: left.Name}, known: true}, nil
 	}
 
-	leftScalar, leftIsScalar := typedScalarTypeFromTypeExpr(leftResolved)
-	rightScalar, rightIsScalar := typedScalarTypeFromTypeExpr(rightResolved)
-	if !leftIsScalar || !rightIsScalar || leftScalar.kind != rightScalar.kind {
-		return false
-	}
-
-	return leftScalar.kind == typedScalarInt || leftScalar.kind == typedScalarDecimal
+	return staticBinaryCheckResult{}, nil
 }
 
 func applyRuntimeTypedBinary(operator typedOperator, left, right RuntimeValue) (RuntimeValue, error) {

@@ -34,32 +34,33 @@ type typedNodeMapEntry struct {
 }
 
 type typedNode struct {
-	kind            typedExpressionKind
-	builtinID       builtinID
-	span            SourceSpan
-	resolvedType    ResolvedType
-	analysisFacts   TypeAnalysisFacts
-	scalarType      typedScalarType
-	bool            bool
-	text            string
-	genericVariable string
-	items           []typedNodeItem
-	entries         []typedNodeMapEntry
-	operand         typedNodeChild
-	operator        typedOperator
-	left            typedNodeChild
-	right           typedNodeChild
-	condition       typedNodeChild
-	thenBranch      typedNodeChild
-	elseBranch      typedNodeChild
-	callee          typedNodeChild
-	args            []ExprID
-	argNames        []string
-	parameters      []string
-	paramSpans      []SourceSpan
-	lambdaTyping    *LambdaTyping
-	paths           []string
-	loopName        string
+	kind              typedExpressionKind
+	builtinID         builtinID
+	span              SourceSpan
+	resolvedType      ResolvedType
+	analysisFacts     TypeAnalysisFacts
+	scalarType        typedScalarType
+	bool              bool
+	text              string
+	genericVariable   string
+	items             []typedNodeItem
+	entries           []typedNodeMapEntry
+	operand           typedNodeChild
+	operator          typedOperator
+	sameBinaryOperand bool
+	left              typedNodeChild
+	right             typedNodeChild
+	condition         typedNodeChild
+	thenBranch        typedNodeChild
+	elseBranch        typedNodeChild
+	callee            typedNodeChild
+	args              []ExprID
+	argNames          []string
+	parameters        []string
+	paramSpans        []SourceSpan
+	lambdaTyping      *LambdaTyping
+	paths             []string
+	loopName          string
 }
 
 func (unit *typedUnit) add(expression typedExpression) ExprID {
@@ -72,7 +73,7 @@ func (unit *typedUnit) add(expression typedExpression) ExprID {
 		kind: expression.kind, builtinID: expression.builtinID, span: expression.span,
 		resolvedType: expression.resolvedType, analysisFacts: expression.analysisFacts,
 		scalarType: expression.scalarType, bool: expression.bool, text: expression.text,
-		genericVariable: expression.genericVariable, operator: expression.operator,
+		genericVariable: expression.genericVariable, operator: expression.operator, sameBinaryOperand: expression.sameBinaryOperand,
 		argNames: slices.Clone(expression.argNames), parameters: slices.Clone(expression.parameters),
 		paramSpans: slices.Clone(expression.paramSpans), lambdaTyping: expression.lambdaTyping,
 		paths: slices.Clone(expression.paths), loopName: expression.loopName,
@@ -188,33 +189,34 @@ type typedScalarType struct {
 }
 
 type typedExpression struct {
-	kind            typedExpressionKind
-	builtinID       builtinID
-	span            SourceSpan
-	resolvedType    ResolvedType
-	analysisFacts   TypeAnalysisFacts
-	scalarType      typedScalarType
-	bool            bool
-	text            string
-	genericVariable string
-	items           []typedExpression
-	spread          bool
-	entries         []typedMapEntry
-	operand         *typedExpression
-	operator        typedOperator
-	left            *typedExpression
-	right           *typedExpression
-	condition       *typedExpression
-	thenBranch      *typedExpression
-	elseBranch      *typedExpression
-	callee          *typedExpression
-	args            []typedExpression
-	argNames        []string
-	parameters      []string
-	paramSpans      []SourceSpan
-	lambdaTyping    *LambdaTyping
-	paths           []string
-	loopName        string
+	kind              typedExpressionKind
+	builtinID         builtinID
+	span              SourceSpan
+	resolvedType      ResolvedType
+	analysisFacts     TypeAnalysisFacts
+	scalarType        typedScalarType
+	bool              bool
+	text              string
+	genericVariable   string
+	items             []typedExpression
+	spread            bool
+	entries           []typedMapEntry
+	operand           *typedExpression
+	operator          typedOperator
+	sameBinaryOperand bool
+	left              *typedExpression
+	right             *typedExpression
+	condition         *typedExpression
+	thenBranch        *typedExpression
+	elseBranch        *typedExpression
+	callee            *typedExpression
+	args              []typedExpression
+	argNames          []string
+	parameters        []string
+	paramSpans        []SourceSpan
+	lambdaTyping      *LambdaTyping
+	paths             []string
+	loopName          string
 	// Arena fields make temporary child views and captured continuations point
 	// back to immutable arena storage instead of copying recursive descendants.
 	arenaUnit *typedUnit
@@ -231,7 +233,7 @@ func (unit *typedUnit) expression(id ExprID) (typedExpression, bool) {
 		kind: node.kind, builtinID: node.builtinID, span: node.span,
 		resolvedType: node.resolvedType, analysisFacts: node.analysisFacts,
 		scalarType: node.scalarType, bool: node.bool, text: node.text,
-		genericVariable: node.genericVariable, operator: node.operator,
+		genericVariable: node.genericVariable, operator: node.operator, sameBinaryOperand: node.sameBinaryOperand,
 		argNames: node.argNames, parameters: node.parameters, paramSpans: node.paramSpans,
 		lambdaTyping: node.lambdaTyping, paths: node.paths, loopName: node.loopName,
 	}
