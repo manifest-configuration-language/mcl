@@ -215,6 +215,9 @@ func applyRuntimeTypedBinary(operator typedOperator, left, right RuntimeValue) (
 		return right, nil
 	}
 	if operator == typedOperatorEqual || operator == typedOperatorNotEqual {
+		if err := errors.Join(requireRuntimeComparable(left), requireRuntimeComparable(right)); err != nil {
+			return RuntimeValue{}, err
+		}
 		equal := equalRuntimeValues(left, right)
 
 		return RuntimeValue{Value: runtimeValueData{Kind: Bool, Bool: equal == (operator == typedOperatorEqual)}}, nil
@@ -224,6 +227,14 @@ func applyRuntimeTypedBinary(operator typedOperator, left, right RuntimeValue) (
 		switch right.Kind() {
 		case List, AdapterBundle:
 			items := right.List
+			if err := requireRuntimeComparable(left); err != nil {
+				return RuntimeValue{}, err
+			}
+			for _, item := range items {
+				if err := requireRuntimeComparable(item); err != nil {
+					return RuntimeValue{}, err
+				}
+			}
 
 			return RuntimeValue{Value: runtimeValueData{Kind: Bool, Bool: slices.ContainsFunc(items, func(item RuntimeValue) bool { return equalRuntimeValues(left, item) })}}, nil
 		case Map:

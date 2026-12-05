@@ -555,6 +555,9 @@ func evaluateListCombinationBuiltin(name string, arguments []RuntimeValue, dedup
 	unindexed := make([]RuntimeValue, 0)
 	for _, item := range append(slices.Clone(leftItems.List), rightItems.List...) {
 		if deduplicate {
+			if err := requireRuntimeComparable(item); err != nil {
+				return RuntimeValue{}, fmt.Errorf("%s: %w", name, err)
+			}
 			fingerprint, indexable := runtimeMergeKeyFingerprint(item)
 			duplicate := false
 			if indexable {
@@ -636,7 +639,13 @@ func evaluateContainsBuiltin(arguments []RuntimeValue) (RuntimeValue, error) {
 		if !ok {
 			return RuntimeValue{}, errors.New("adapter Bundle must contain a List")
 		}
+		if err := requireRuntimeComparable(item); err != nil {
+			return RuntimeValue{}, fmt.Errorf("contains: %w", err)
+		}
 		for _, candidate := range items.List {
+			if err := requireRuntimeComparable(candidate); err != nil {
+				return RuntimeValue{}, fmt.Errorf("contains: %w", err)
+			}
 			if equalRuntimeValues(candidate, item) {
 				return RuntimeValue{Value: runtimeValueData{Kind: Bool, Bool: true}}, nil
 			}
@@ -877,6 +886,9 @@ func validateRuntimeMergeKeys(values []RuntimeValue, key string) error {
 		itemKey, exists := runtimeMapValue(value, key)
 		if !exists {
 			return fmt.Errorf("item is missing key %q", key)
+		}
+		if err := requireRuntimeComparable(itemKey); err != nil {
+			return fmt.Errorf("key %q: %w", key, err)
 		}
 		fingerprint, indexable := runtimeMergeKeyFingerprint(itemKey)
 		if linear || !indexable {
@@ -1658,4 +1670,33 @@ func applyRuntimeIndexAccess(base, key RuntimeValue) (RuntimeValue, error) {
 	default:
 		return RuntimeValue{}, typeDiagnostic(fmt.Errorf("cannot index a %s value", kindName(base.Kind())))
 	}
+}
+
+// requireRuntimeComparable rejects values that have no equality: Functions, Rules and internal
+// values. Node values are compared by identity, so their contents are not inspected.
+func requireRuntimeComparable(value RuntimeValue) error {
+	if value.IsDeferred() {
+		return nil
+	}
+	//nolint:exhaustive // 比較不能なKindだけを明示し、その他は比較可能として扱います。
+	switch value.Kind() {
+	case Function, Lambda, Rule, Replacement:
+		return typeDiagnostic(fmt.Errorf("%s values cannot be compared", kindName(value.Kind())))
+	case Node:
+		return nil
+	case List, AdapterBundle:
+		for index, item := range value.List {
+			if err := requireRuntimeComparable(item); err != nil {
+				return fmt.Errorf("item %d: %w", index, err)
+			}
+		}
+	case Map:
+		for _, entry := range value.Map {
+			if err := requireRuntimeComparable(entry.Value); err != nil {
+				return fmt.Errorf("field %q: %w", entry.Key, err)
+			}
+		}
+	}
+
+	return nil
 }
