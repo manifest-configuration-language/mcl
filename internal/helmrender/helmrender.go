@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"maps"
 	"net/url"
-	"os"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -24,7 +23,7 @@ import (
 	"github.com/Masterminds/sprig/v3"
 	"github.com/manifest-configuration-language/mcl/internal/content"
 	"github.com/manifest-configuration-language/mcl/internal/dependency"
-	"github.com/manifest-configuration-language/mcl/internal/safepath"
+	"github.com/manifest-configuration-language/mcl/internal/project"
 	"helm.sh/helm/v4/pkg/chart"
 	"helm.sh/helm/v4/pkg/chart/common"
 	"helm.sh/helm/v4/pkg/chart/common/util"
@@ -200,45 +199,29 @@ func Load(request LoadRequest) (Chart, error) {
 		if request.Version != "" {
 			return Chart{}, errors.New("helm.render option version is only valid for remote Chart sources")
 		}
-		if request.SourceFS != nil {
-			projectPath, err := filepath.Rel(request.ProjectRoot, filepath.Clean(request.SourcePath))
-			if err != nil || projectPath == ".." || filepath.IsAbs(projectPath) || strings.HasPrefix(projectPath, ".."+string(filepath.Separator)) {
-				return Chart{}, fmt.Errorf("resolve Helm chart source path %q: outside project root", request.SourcePath)
-			}
-			relativeChartPath := path.Join(path.Dir(filepath.ToSlash(projectPath)), request.Source)
-			if relativeChartPath != "." && !fs.ValidPath(relativeChartPath) {
-				return Chart{}, fmt.Errorf("resolve Helm chart: invalid project path %q", relativeChartPath)
-			}
-			chartFS, err := fs.Sub(request.SourceFS, relativeChartPath)
-			if err != nil {
-				return Chart{}, fmt.Errorf("resolve Helm chart: %w", err)
-			}
-			loadedChart, digest, err := loadChartFS(chartFS)
-			if err != nil {
-				return Chart{}, fmt.Errorf("load Helm chart: %w", err)
-			}
-			loaded.ContentDigest = digest
-			loaded.LocalPath = filepath.Join(request.ProjectRoot, filepath.FromSlash(relativeChartPath))
-			loaded.Origin = "helm:" + relativeChartPath
-			loaded.source = loadedChart
-
-			return validateLoadedChart(loaded)
+		sourceFS := request.SourceFS
+		if sourceFS == nil {
+			sourceFS = project.NewOSFilesystem(request.ProjectRoot).FS()
 		}
-		chartPath, err := safepath.ResolveWithin(request.ProjectRoot, filepath.Join(filepath.Dir(request.SourcePath), filepath.FromSlash(request.Source)))
+		projectPath, err := filepath.Rel(request.ProjectRoot, filepath.Clean(request.SourcePath))
+		if err != nil || projectPath == ".." || filepath.IsAbs(projectPath) || strings.HasPrefix(projectPath, ".."+string(filepath.Separator)) {
+			return Chart{}, fmt.Errorf("resolve Helm chart source path %q: outside project root", request.SourcePath)
+		}
+		relativeChartPath := path.Join(path.Dir(filepath.ToSlash(projectPath)), request.Source)
+		if relativeChartPath != "." && !fs.ValidPath(relativeChartPath) {
+			return Chart{}, fmt.Errorf("resolve Helm chart: invalid project path %q", relativeChartPath)
+		}
+		chartFS, err := fs.Sub(sourceFS, relativeChartPath)
 		if err != nil {
 			return Chart{}, fmt.Errorf("resolve Helm chart: %w", err)
 		}
-		loadedChart, digest, err := loadChartFS(os.DirFS(chartPath))
+		loadedChart, digest, err := loadChartFS(chartFS)
 		if err != nil {
 			return Chart{}, fmt.Errorf("load Helm chart: %w", err)
 		}
 		loaded.ContentDigest = digest
-		loaded.LocalPath = chartPath
-		relativeChartPath, err := filepath.Rel(request.ProjectRoot, chartPath)
-		if err != nil {
-			return Chart{}, fmt.Errorf("relativize Helm chart origin: %w", err)
-		}
-		loaded.Origin = "helm:" + filepath.ToSlash(relativeChartPath)
+		loaded.LocalPath = filepath.Join(request.ProjectRoot, filepath.FromSlash(relativeChartPath))
+		loaded.Origin = "helm:" + relativeChartPath
 		loaded.source = loadedChart
 	}
 

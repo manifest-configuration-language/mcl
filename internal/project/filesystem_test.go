@@ -1,6 +1,7 @@
 package project
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,34 @@ const (
 	linkModuleName   = "link.mcl"
 	targetModuleName = "target.mcl"
 )
+
+func TestOSFilesystemReadsProjectFiles(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "manifests"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "manifests", "deployment.yaml"), []byte("kind: Deployment\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	filesystem := NewOSFilesystem(root)
+	data, err := fs.ReadFile(filesystem.FS(), "manifests/deployment.yaml")
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	if got, want := string(data), "kind: Deployment\n"; got != want {
+		t.Fatalf("ReadFile() = %q, want %q", got, want)
+	}
+	entries, err := fs.ReadDir(filesystem.FS(), "manifests")
+	if err != nil {
+		t.Fatalf("ReadDir() error = %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "deployment.yaml" {
+		t.Fatalf("ReadDir() entries = %v, want [deployment.yaml]", entries)
+	}
+}
 
 func TestResolveModuleImportTracksSymlinkAndTargetPaths(t *testing.T) {
 	t.Parallel()

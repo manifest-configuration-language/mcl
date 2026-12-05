@@ -93,9 +93,25 @@ func (filesystem rootConfinedFS) Open(name string) (fs.File, error) {
 	return filesystem.files.Open(name)
 }
 
+type osRootFS struct {
+	root string
+}
+
+func (filesystem osRootFS) Open(name string) (fs.File, error) {
+	if !fs.ValidPath(name) {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
+	}
+	localName, err := filepath.Localize(name)
+	if err != nil {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
+	}
+	return os.OpenInRoot(filesystem.root, localName)
+}
+
 // NewOSFilesystem creates a project filesystem rooted at an OS directory.
 func NewOSFilesystem(root string) *Filesystem {
-	return newFilesystem(root, os.DirFS(root), true)
+	root = filepath.Clean(root)
+	return newFilesystem(root, osRootFS{root: root}, true)
 }
 
 // NewFilesystem confines a root-relative filesystem to its logical project root.
