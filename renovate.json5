@@ -1,4 +1,11 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   extends: ["github>manifest-configuration-language/renovate-config"],
+  packageRules: [
+    {
+      description: "Pin k8s.io/kube-openapi to the structured-merge-diff/v6 compatible revision in go.mod replace",
+      matchPackageNames: ["k8s.io/kube-openapi"],
+      enabled: false,
+    },
+  ],
 }
