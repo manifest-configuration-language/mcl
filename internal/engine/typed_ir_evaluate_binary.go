@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"slices"
 )
 
 func (expression typedExpression) evaluateBinary(context typedEvaluationContext) (RuntimeValue, error) {
@@ -41,7 +42,7 @@ func (expression typedExpression) evaluateBinary(context typedEvaluationContext)
 	if err != nil {
 		return RuntimeValue{}, err
 	}
-	if left.IsDeferred() || right.IsDeferred() {
+	if binaryOperandsNeedResolution(expression.operator, left, right) {
 		return RuntimeValue{
 			Value: runtimeValueData{Kind: Null, Span: expression.span, SourcePath: context.sourcePath},
 			Deferred: &typedContinuation{Binary: &typedBinaryContinuation{
@@ -55,4 +56,46 @@ func (expression typedExpression) evaluateBinary(context typedEvaluationContext)
 	}
 
 	return runtimeValueWithExpressionSources(result, context.sourcePath, expression.span, left, right), nil
+}
+
+// binaryOperandsNeedResolution reports whether the operator must wait for deferred values
+// before it can be applied. Structural comparisons also depend on deferred children.
+func binaryOperandsNeedResolution(operator typedOperator, left, right RuntimeValue) bool {
+	if left.IsDeferred() || right.IsDeferred() {
+		return true
+	}
+	//nolint:exhaustive // 構造的な比較だけが子要素の解決を必要とします。
+	switch operator {
+	case typedOperatorEqual, typedOperatorNotEqual:
+		return runtimeValueHasDeferredStructure(left) || runtimeValueHasDeferredStructure(right)
+	case typedOperatorIn:
+		if right.Kind() == Map {
+			return slices.ContainsFunc(right.Map, func(entry RuntimeEntry) bool { return entry.KeyExpression != nil })
+		}
+
+		return runtimeValueHasDeferredStructure(left) || runtimeValueHasDeferredStructure(right)
+	default:
+		return false
+	}
+}
+
+// runtimeValueHasDeferredStructure is runtimeValueHasDeferred without descending into
+// Node contents, because Node equality is decided by identity.
+func runtimeValueHasDeferredStructure(value RuntimeValue) bool {
+	if value.IsDeferred() {
+		return true
+	}
+	if value.Kind() == Node {
+		return false
+	}
+	if slices.ContainsFunc(value.List, runtimeValueHasDeferredStructure) {
+		return true
+	}
+	for _, entry := range value.Map {
+		if entry.KeyExpression != nil || runtimeValueHasDeferredStructure(entry.Value) {
+			return true
+		}
+	}
+
+	return false
 }
