@@ -402,7 +402,13 @@ func evaluateModuleASTRuntime(module ModuleAST, state *EvaluationState, entry bo
 		state.Stack = make(map[string]bool)
 	}
 	if state.Budget == nil {
-		state.Budget = &functionBudget{}
+		var budgetCtx context.Context
+		if state.Module != nil {
+			budgetCtx = state.Module.Context
+		}
+		state.Budget = &functionBudget{ctx: budgetCtx}
+	} else if state.Budget.ctx == nil && state.Module != nil {
+		state.Budget.ctx = state.Module.Context
 	}
 	if state.Types == nil {
 		types, err := typeDefinitionsAST(module)

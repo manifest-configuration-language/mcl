@@ -429,7 +429,7 @@ func evaluatePreparedTarget(ctx context.Context, target preparedEvaluationTarget
 		parameters:                  maps.Clone(parameters),
 		parameterSources:            cloneParameterSources(target.options.ParameterSources),
 		overlays:                    target.overlays,
-		session:                     &EvaluationSession{Budget: &functionBudget{}, Allocations: &runtimeAllocationBudget{}},
+		session:                     &EvaluationSession{Budget: &functionBudget{ctx: ctx}, Allocations: &runtimeAllocationBudget{}},
 		projectSession:              newProjectSession(),
 	}
 	_, runtimeBundle, state, err := loader.evaluateRuntime(target.entry, true) //nolint:contextcheck // moduleLoaderが評価全体のContextを保持します。

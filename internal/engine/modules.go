@@ -114,7 +114,9 @@ func (loader *moduleLoader) evaluateRuntime(path string, entry bool) ([]RuntimeE
 		loader.session = &EvaluationSession{}
 	}
 	if loader.session.Budget == nil {
-		loader.session.Budget = &functionBudget{}
+		loader.session.Budget = &functionBudget{ctx: loader.ctx}
+	} else if loader.session.Budget.ctx == nil {
+		loader.session.Budget.ctx = loader.ctx
 	}
 	if loader.session.Allocations == nil {
 		loader.session.Allocations = &runtimeAllocationBudget{}

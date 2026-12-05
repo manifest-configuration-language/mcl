@@ -1,12 +1,15 @@
 package engine
 
 import (
+	"context"
 	"crypto/sha256"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 )
@@ -589,4 +592,145 @@ func TestDependentMCLSourceIndexConcurrentUpdates(t *testing.T) {
 		}
 	})
 	workers.Wait()
+}
+
+type cancelAfterChecksContext struct {
+	//nolint:containedctx // テストで一定回数のCtxチェック後にCancelするため保持します。
+	context.Context
+	cancel    context.CancelFunc
+	remaining atomic.Int32
+}
+
+func (c *cancelAfterChecksContext) Err() error {
+	if c.remaining.Add(-1) <= 0 {
+		c.cancel()
+	}
+
+	return c.Context.Err()
+}
+
+func TestFunctionBudgetPropagatesContextCancellation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Evaluate interrupts for loop on context cancellation", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, projectConfigFileName), []byte(""), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		entryPath := filepath.Join(root, projectFileEntrypoint)
+		const source = `let base = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+fn inner(i: Int) -> List<Int> =
+  for j in base:
+    i + j
+let items =
+  for i in base:
+    inner(i)
+emit items
+`
+		if err := os.WriteFile(entryPath, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		baseCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ctx := &cancelAfterChecksContext{Context: baseCtx, cancel: cancel}
+		ctx.remaining.Store(20)
+
+		_, err := Evaluate(ctx, EvaluationRequest{Input: FileInput{Path: entryPath}})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Evaluate() error = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("Evaluate interrupts recursive calls on context cancellation", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, projectConfigFileName), []byte(""), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		entryPath := filepath.Join(root, projectFileEntrypoint)
+		const source = `fn countdown(n: Int) -> Int =
+  if n == 0:
+    0
+  else:
+    countdown(n - 1) + 1
+
+emit countdown(100)
+`
+		if err := os.WriteFile(entryPath, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		baseCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ctx := &cancelAfterChecksContext{Context: baseCtx, cancel: cancel}
+		ctx.remaining.Store(25)
+
+		_, err := Evaluate(ctx, EvaluationRequest{Input: FileInput{Path: entryPath}})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Evaluate() error = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("UpdateLock interrupts evaluation on context cancellation", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, projectConfigFileName), []byte(""), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		entryPath := filepath.Join(root, projectFileEntrypoint)
+		const source = `let base = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+fn inner(i: Int) -> List<Int> =
+  for j in base:
+    i + j
+let items =
+  for i in base:
+    inner(i)
+emit items
+`
+		if err := os.WriteFile(entryPath, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		baseCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ctx := &cancelAfterChecksContext{Context: baseCtx, cancel: cancel}
+		ctx.remaining.Store(20)
+
+		err := UpdateLock(ctx, UpdateLockRequest{Input: FileInput{Path: entryPath}})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("UpdateLock() error = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("moduleLoader initializes budget with loader context", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, projectConfigFileName), []byte(""), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		entryPath := filepath.Join(root, projectFileEntrypoint)
+		const source = `let base = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+fn inner(i: Int) -> List<Int> =
+  for j in base:
+    i + j
+let items =
+  for i in base:
+    inner(i)
+emit items
+`
+		baseCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ctx := &cancelAfterChecksContext{Context: baseCtx, cancel: cancel}
+		ctx.remaining.Store(20)
+
+		loader := moduleLoader{
+			ctx:       ctx,
+			root:      root,
+			entry:     entryPath,
+			entryText: source,
+		}
+		_, _, _, err := loader.evaluateRuntime(entryPath, true)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("evaluateRuntime() error = %v, want context.Canceled", err)
+		}
+	})
 }
