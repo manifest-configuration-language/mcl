@@ -220,6 +220,7 @@ func applyRuntimeTypedBinary(operator typedOperator, left, right RuntimeValue) (
 		return RuntimeValue{Value: runtimeValueData{Kind: Bool, Bool: equal == (operator == typedOperatorEqual)}}, nil
 	}
 	if operator == typedOperatorIn {
+		right = runtimeNodeContents(right)
 		switch right.Kind() {
 		case List, AdapterBundle:
 			items := right.List

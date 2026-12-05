@@ -629,7 +629,7 @@ func evaluateContainsBuiltin(arguments []RuntimeValue) (RuntimeValue, error) {
 	if len(arguments) != 2 {
 		return RuntimeValue{}, fmt.Errorf("%s expects 2 arguments", fnContains)
 	}
-	container, item := arguments[0], arguments[1]
+	container, item := runtimeNodeContents(arguments[0]), arguments[1]
 	switch container.Kind() {
 	case List, AdapterBundle:
 		items, ok := runtimeListValue(container)
@@ -695,6 +695,7 @@ func evaluateLenBuiltin(arguments []RuntimeValue) (RuntimeValue, error) {
 		return RuntimeValue{}, fmt.Errorf("%s expects 1 arguments", fnLen)
 	}
 	var length int
+	arguments = []RuntimeValue{runtimeNodeContents(arguments[0])}
 	switch arguments[0].Kind() {
 	case String:
 		length = utf8.RuneCountInString(arguments[0].Value.Text)
@@ -980,7 +981,15 @@ func writeRuntimeMergeKeyFingerprint(builder *strings.Builder, value RuntimeValu
 	return true
 }
 
+// runtimeListValueは読み取り用のList viewを返します。Nodeは内容を透過して扱います。
 func runtimeListValue(value RuntimeValue) (RuntimeValue, bool) {
+	value = runtimeNodeContents(value)
+
+	return runtimeStrictListValue(value)
+}
+
+// runtimeStrictListValueはNodeを透過せず、値そのものがListである場合だけ返します。
+func runtimeStrictListValue(value RuntimeValue) (RuntimeValue, bool) {
 	if value.Kind() != List && value.Kind() != AdapterBundle {
 		return RuntimeValue{}, false
 	}
@@ -989,7 +998,7 @@ func runtimeListValue(value RuntimeValue) (RuntimeValue, bool) {
 }
 
 func runtimeListResultMetadata(value RuntimeValue) runtimeValueData {
-	metadata := value.Metadata()
+	metadata := runtimeNodeContents(value).Metadata()
 	metadata.Kind = List
 	metadata.setLifecycleMetadata(nil)
 
@@ -1021,8 +1030,8 @@ func mapValue(value Value, key string) (Value, bool) {
 }
 
 func equalRuntimeValues(left, right RuntimeValue) bool {
-	leftItems, leftIsList := runtimeListValue(left)
-	rightItems, rightIsList := runtimeListValue(right)
+	leftItems, leftIsList := runtimeStrictListValue(left)
+	rightItems, rightIsList := runtimeStrictListValue(right)
 	if leftIsList && rightIsList {
 		if len(leftItems.List) != len(rightItems.List) {
 			return false
