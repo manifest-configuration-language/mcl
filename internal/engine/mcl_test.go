@@ -1044,10 +1044,13 @@ func TestForFrameIsCapturedByLambdas(t *testing.T) {
 			runtimeEnv: base, frame: rootFrame.childBinding("item", runtimeFrameTestValue(item)),
 			budget: state.Budget, allocations: state.Allocations,
 		}
-		lambda, err := (typedExpression{
-			kind: typedExpressionLambda, operand: &typedExpression{kind: typedExpressionReference, text: "item"},
+		unit := &typedUnit{}
+		itemID := unit.addNode(typedNode{kind: typedExpressionReference, text: "item"})
+		lambdaID := unit.addNode(typedNode{
+			kind: typedExpressionLambda, operand: childRef(itemID),
 			lambdaTyping: &LambdaTyping{},
-		}).evaluate(context)
+		})
+		lambda, err := unit.evaluate(lambdaID, context)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1144,9 +1147,11 @@ func TestListTransformationsReturnOrdinaryListsForAdapterBundles(t *testing.T) {
 		Value: runtimeValueData{Kind: AdapterBundle},
 		List:  []RuntimeValue{{Value: runtimeValueData{Kind: String, Text: "one"}}},
 	}
+	lambdaUnit := &typedUnit{}
+	paramID := lambdaUnit.addNode(typedNode{kind: typedExpressionReference, text: paramValue})
 	lambda := RuntimeValue{
 		Value:  runtimeValueData{Kind: Lambda},
-		Lambda: &typedLambda{Parameters: []string{paramValue}, Scope: map[string]RuntimeValue{}, Body: newTypedExpressionRef(typedExpression{kind: typedExpressionReference, text: paramValue})},
+		Lambda: &typedLambda{Parameters: []string{paramValue}, Scope: map[string]RuntimeValue{}, Body: typedExpressionRef{Unit: lambdaUnit, ID: paramID}},
 	}
 	state := &EvaluationState{EvaluationSession: &EvaluationSession{Budget: &functionBudget{}, Allocations: &runtimeAllocationBudget{}}}
 	mapped, err := callRuntimeStandard(fnMap, []RuntimeValue{bundle, lambda}, nil, state)
@@ -1156,14 +1161,17 @@ func TestListTransformationsReturnOrdinaryListsForAdapterBundles(t *testing.T) {
 	if mapped.Kind() != List {
 		t.Fatalf("map(AdapterBundle, fn) Kind() = %s, want List", kindName(mapped.Kind()))
 	}
-	expression := typedExpression{
+	forUnit := &typedUnit{}
+	itemsID := forUnit.addNode(typedNode{kind: typedExpressionReference, text: "items"})
+	bodyID := forUnit.addNode(typedNode{kind: typedExpressionReference, text: paramValue})
+	forID := forUnit.addNode(typedNode{
 		kind:       typedExpressionFor,
 		loopName:   paramValue,
-		left:       &typedExpression{kind: typedExpressionReference, text: "items"},
-		thenBranch: &typedExpression{kind: typedExpressionReference, text: paramValue},
-	}
+		left:       childRef(itemsID),
+		thenBranch: childRef(bodyID),
+	})
 	state.Environment = map[string]RuntimeValue{"items": bundle}
-	iterated, err := evaluateRuntimeExpression(expression, state)
+	iterated, err := evaluateRuntimeExpression(typedExpressionRef{Unit: forUnit, ID: forID}, state)
 	if err != nil {
 		t.Fatal(err)
 	}

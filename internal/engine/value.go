@@ -47,7 +47,7 @@ type LambdaTyping struct {
 	ReturnType     *ResolvedType
 	TypeScope      map[string]TypeAnalysis
 	Types          map[string]ResolvedType
-	InferenceBody  *typedExpression
+	InferenceBody  typedExpressionRef
 }
 
 type ModuleContext struct {

@@ -6,62 +6,62 @@ import (
 	"slices"
 )
 
-func (expression typedExpression) evaluateBinary(context typedEvaluationContext) (RuntimeValue, error) {
-	if expression.left == nil || expression.right == nil {
-		return RuntimeValue{}, sourceDiagnostic(context.sourcePath, expression.span, errors.New("invalid binary expression"))
+func (unit *typedUnit) evaluateBinary(node *typedNode, context typedEvaluationContext) (RuntimeValue, error) {
+	if !node.left.present || !node.right.present {
+		return RuntimeValue{}, sourceDiagnostic(context.sourcePath, node.span, errors.New("invalid binary expression"))
 	}
-	left, err := expression.left.evaluate(context)
+	left, err := unit.evaluate(node.left.id, context)
 	if err != nil {
 		return RuntimeValue{}, err
 	}
-	if left.IsDeferred() && (expression.operator == typedOperatorAnd || expression.operator == typedOperatorOr || expression.operator == typedOperatorCoalesce) {
-		rightExpression := newTypedExpressionRef(*expression.right)
+	if left.IsDeferred() && (node.operator == typedOperatorAnd || node.operator == typedOperatorOr || node.operator == typedOperatorCoalesce) {
+		rightExpression := typedExpressionRef{Unit: unit, ID: node.right.id}
 
 		return RuntimeValue{
-			Value: runtimeValueData{Kind: Null, Span: expression.span, SourcePath: context.sourcePath},
+			Value: runtimeValueData{Kind: Null, Span: node.span, SourcePath: context.sourcePath},
 			Deferred: &typedContinuation{Binary: &typedBinaryContinuation{
-				Operator: expression.operator, Left: left, RightExpression: &rightExpression, Frame: context.captureRuntimeFrame(),
+				Operator: node.operator, Left: left, RightExpression: &rightExpression, Frame: context.captureRuntimeFrame(),
 			}},
 		}, nil
 	}
 	//nolint:exhaustive // 部分的なKind判定であり、その他の値は後続の共通処理で扱います。
-	switch expression.operator {
+	switch node.operator {
 	case typedOperatorAnd, typedOperatorOr:
 		if left.Kind() != Bool {
-			return RuntimeValue{}, sourceDiagnostic(context.sourcePath, expression.span, typeDiagnostic(fmt.Errorf("%s expects Bool operands", expression.operator.token())))
+			return RuntimeValue{}, sourceDiagnostic(context.sourcePath, node.span, typeDiagnostic(fmt.Errorf("%s expects Bool operands", node.operator.token())))
 		}
-		if expression.operator == typedOperatorAnd && !left.BoolValue() || expression.operator == typedOperatorOr && left.BoolValue() {
-			return runtimeValueWithExpressionSources(left, context.sourcePath, expression.span, left), nil
+		if node.operator == typedOperatorAnd && !left.BoolValue() || node.operator == typedOperatorOr && left.BoolValue() {
+			return runtimeValueWithExpressionSources(left, context.sourcePath, node.span, left), nil
 		}
 	case typedOperatorCoalesce:
 		if left.Kind() != Null {
-			return runtimeValueWithExpressionSources(left, context.sourcePath, expression.span, left), nil
+			return runtimeValueWithExpressionSources(left, context.sourcePath, node.span, left), nil
 		}
 	}
-	right, err := expression.right.evaluate(context)
+	right, err := unit.evaluate(node.right.id, context)
 	if err != nil {
 		return RuntimeValue{}, err
 	}
-	if binaryOperandsNeedResolution(expression.operator, left, right) {
+	if binaryOperandsNeedResolution(node.operator, left, right) {
 		return RuntimeValue{
-			Value: runtimeValueData{Kind: Null, Span: expression.span, SourcePath: context.sourcePath},
+			Value: runtimeValueData{Kind: Null, Span: node.span, SourcePath: context.sourcePath},
 			Deferred: &typedContinuation{Binary: &typedBinaryContinuation{
-				Operator: expression.operator, Left: left, Right: right, Frame: context.captureRuntimeFrame(),
+				Operator: node.operator, Left: left, Right: right, Frame: context.captureRuntimeFrame(),
 			}},
 		}, nil
 	}
-	result, err := applyRuntimeTypedBinary(expression.operator, left, right)
+	result, err := applyRuntimeTypedBinary(node.operator, left, right)
 	if err != nil {
-		return RuntimeValue{}, sourceDiagnostic(context.sourcePath, expression.span, err)
+		return RuntimeValue{}, sourceDiagnostic(context.sourcePath, node.span, err)
 	}
 
-	if expression.operator == typedOperatorAdd && result.Kind() == String {
+	if node.operator == typedOperatorAdd && result.Kind() == String {
 		if err := context.allocations.consumeString(len(result.TextValue())); err != nil {
-			return RuntimeValue{}, sourceDiagnostic(context.sourcePath, expression.span, err)
+			return RuntimeValue{}, sourceDiagnostic(context.sourcePath, node.span, err)
 		}
 	}
 
-	return runtimeValueWithExpressionSources(result, context.sourcePath, expression.span, left, right), nil
+	return runtimeValueWithExpressionSources(result, context.sourcePath, node.span, left, right), nil
 }
 
 // binaryOperandsNeedResolution reports whether the operator must wait for deferred values

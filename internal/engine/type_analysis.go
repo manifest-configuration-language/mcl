@@ -76,7 +76,7 @@ func cloneTypeAnalysisFacts(facts TypeAnalysisFacts) TypeAnalysisFacts {
 
 type FunctionInference struct {
 	Body      Expr
-	TypedBody *typedExpression
+	TypedBody typedExpressionRef
 	Bindings  map[string]TypeAnalysis
 }
 

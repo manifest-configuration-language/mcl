@@ -136,7 +136,7 @@ type runtimeReference struct {
 }
 
 type typedContinuation struct {
-	Expression    typedExpression
+	Expression    typedExpressionRef
 	Frame         *runtimeFrame
 	Rule          *RuntimeRule
 	Arguments     []RuntimeValue
@@ -237,31 +237,6 @@ type typedConditionalContinuation struct {
 	ThenBranch typedExpressionRef
 	ElseBranch typedExpressionRef
 	Frame      *runtimeFrame
-}
-
-type typedExpressionRef struct {
-	Unit *typedUnit
-	ID   ExprID
-}
-
-func newTypedExpressionRef(expression typedExpression) typedExpressionRef {
-	if expression.arenaUnit != nil {
-		return typedExpressionRef{Unit: expression.arenaUnit, ID: expression.arenaID}
-	}
-	unit, id := newTypedUnit(expression)
-
-	return typedExpressionRef{Unit: unit, ID: id}
-}
-
-func (reference typedExpressionRef) expression() (typedExpression, bool) {
-	if reference.Unit == nil {
-		return typedExpression{}, false
-	}
-	if _, ok := reference.Unit.node(reference.ID); !ok {
-		return typedExpression{}, false
-	}
-
-	return typedExpression{arenaUnit: reference.Unit, arenaID: reference.ID}, true
 }
 
 type runtimeListOperationContinuation struct {
@@ -570,7 +545,6 @@ func (state *runtimeValueCloneState) clone(value RuntimeValue) RuntimeValue {
 		} else {
 			deferred := *value.Deferred
 			state.deferred[value.Deferred] = &deferred
-			deferred.Expression = cloneTypedExpression(deferred.Expression)
 			deferred.Arguments = slices.Clone(deferred.Arguments)
 			if deferred.Binary != nil {
 				binary := *deferred.Binary
@@ -687,10 +661,6 @@ func (state *runtimeValueCloneState) clone(value RuntimeValue) RuntimeValue {
 					returnType := *typing.ReturnType
 					typing.ReturnType = &returnType
 				}
-				if typing.InferenceBody != nil {
-					inferenceBody := cloneTypedExpression(*typing.InferenceBody)
-					typing.InferenceBody = &inferenceBody
-				}
 				lambda.Typing = &typing
 			}
 			if lambda.ModuleContext != nil {
@@ -748,37 +718,6 @@ func (state *runtimeValueCloneState) cloneRule(source *RuntimeRule) *RuntimeRule
 	}
 
 	return &rule
-}
-
-func cloneTypedExpression(expression typedExpression) typedExpression {
-	expression.items = slices.Clone(expression.items)
-	expression.args = slices.Clone(expression.args)
-	expression.argNames = slices.Clone(expression.argNames)
-	expression.parameters = slices.Clone(expression.parameters)
-	expression.paramSpans = slices.Clone(expression.paramSpans)
-	expression.paths = slices.Clone(expression.paths)
-	for index := range expression.items {
-		expression.items[index] = cloneTypedExpression(expression.items[index])
-	}
-	for index := range expression.args {
-		expression.args[index] = cloneTypedExpression(expression.args[index])
-	}
-	expression.entries = slices.Clone(expression.entries)
-	for index := range expression.entries {
-		expression.entries[index].value = cloneTypedExpression(expression.entries[index].value)
-		if expression.entries[index].keyExpression != nil {
-			keyExpression := cloneTypedExpression(*expression.entries[index].keyExpression)
-			expression.entries[index].keyExpression = &keyExpression
-		}
-	}
-	for _, child := range []**typedExpression{&expression.operand, &expression.left, &expression.right, &expression.condition, &expression.thenBranch, &expression.elseBranch, &expression.callee} {
-		if *child != nil {
-			cloned := cloneTypedExpression(**child)
-			*child = &cloned
-		}
-	}
-
-	return expression
 }
 
 type RuntimeEntry struct {
@@ -932,28 +871,8 @@ type runtimeNodeRecord struct {
 }
 
 // evaluateRuntimeExpressionは型付き式を指定されたEvaluationStateで評価し、deferred syntaxをValueへ保持せずにruntime dataを返します。
-func evaluateRuntimeExpression(expression typedExpression, state *EvaluationState) (RuntimeValue, error) {
-	if state == nil {
-		return RuntimeValue{}, errors.New("evaluation state is nil")
-	}
-	session := state.ensureSession()
-	if state.Allocations == nil {
-		session.Allocations = &runtimeAllocationBudget{}
-	}
-	value, err := expression.evaluate(typedEvaluationContext{
-		runtimeEnv:  state.Environment,
-		frame:       state.RuntimeFrame,
-		staticTypes: state.StaticTypes,
-		types:       state.Types,
-		stack:       state.Stack,
-		budget:      state.Budget, allocations: state.Allocations,
-		sourcePath: state.SourcePath, module: state.Module,
-	})
-	if err != nil {
-		return RuntimeValue{}, err
-	}
-
-	return value, nil
+func evaluateRuntimeExpression(reference typedExpressionRef, state *EvaluationState) (RuntimeValue, error) {
+	return evaluateTypedExpressionRuntime(reference, state)
 }
 
 func evaluateTypedContinuation(continuation *typedContinuation, state *EvaluationState) (RuntimeValue, error) {
@@ -973,6 +892,10 @@ func evaluateTypedContinuation(continuation *typedContinuation, state *Evaluatio
 		environment = nil
 		frame = continuation.Frame
 	}
+	if !continuation.Expression.isValid() {
+		return RuntimeValue{}, errors.New("invalid deferred typed expression ID")
+	}
+
 	return evaluateTypedExpressionRuntimeInScope(continuation.Expression, state, environment, frame)
 }
 
@@ -980,8 +903,7 @@ func evaluateTypedExpressionReference(reference typedExpressionRef, state *Evalu
 	if state == nil {
 		return RuntimeValue{}, errors.New("evaluation state is nil")
 	}
-	expression, ok := reference.expression()
-	if !ok {
+	if !reference.isValid() {
 		return RuntimeValue{}, errors.New("invalid deferred typed expression ID")
 	}
 	environment := state.Environment
@@ -989,17 +911,7 @@ func evaluateTypedExpressionReference(reference typedExpressionRef, state *Evalu
 		environment = nil
 	}
 
-	return evaluateTypedExpressionRuntimeInScope(expression, state, environment, frame)
-}
-
-// specializeTypedExpressionReference creates a per-call specialization from a shared immutable arena reference.
-func specializeTypedExpressionReference(reference typedExpressionRef, substitutions map[string]ResolvedType, types map[string]ResolvedType) (typedExpression, error) {
-	expression, ok := reference.expression()
-	if !ok {
-		return typedExpression{}, errors.New("invalid typed Lambda expression ID")
-	}
-
-	return specializeTypedExpression(expression, substitutions, types)
+	return evaluateTypedExpressionRuntimeInScope(reference, state, environment, frame)
 }
 
 func callRuntimeLambda(lambda RuntimeValue, args []RuntimeValue, names []string, state *EvaluationState) (RuntimeValue, error) {
@@ -1032,7 +944,7 @@ func callRuntimeLambda(lambda RuntimeValue, args []RuntimeValue, names []string,
 	if definition.ModuleContext != nil {
 		lambdaAnalysis = definition.ModuleContext.Analysis
 	}
-	substitutions := make(map[string]ResolvedType)
+	var substitutions map[string]ResolvedType
 	if definition.Typing != nil {
 		for index, parameterType := range definition.Typing.ParameterTypes {
 			if !assigned[index] || !isLambdaTypeVariable(parameterType) || index >= len(ordered) {
@@ -1041,6 +953,9 @@ func callRuntimeLambda(lambda RuntimeValue, args []RuntimeValue, names []string,
 			argumentAnalysis, known := inferRuntimeValueStaticType(ordered[index])
 			if !known {
 				return RuntimeValue{}, sourceDiagnostic(lambda.Value.SourcePath, definition.ScopeSpan, errors.New("cannot infer an untyped Lambda parameter at this call"))
+			}
+			if substitutions == nil {
+				substitutions = make(map[string]ResolvedType)
 			}
 			substitutions[parameterType.Name] = argumentAnalysis.Type
 		}
@@ -1070,9 +985,14 @@ func callRuntimeLambda(lambda RuntimeValue, args []RuntimeValue, names []string,
 		if index >= len(definition.Defaults) || definition.Defaults[index].Unit == nil {
 			return RuntimeValue{}, sourceDiagnostic(lambda.Value.SourcePath, definition.ScopeSpan, fmt.Errorf("missing required argument %q", parameter))
 		}
-		defaultExpression, err := specializeTypedExpressionReference(definition.Defaults[index], substitutions, lambdaTypes)
+		defaultExpression, _, err := specializeTypedExpressionForEval(definition.Defaults[index], substitutions, lambdaTypes)
 		if err != nil {
-			return RuntimeValue{}, sourceDiagnostic(lambda.Value.SourcePath, defaultExpression.span, err)
+			span := definition.ScopeSpan
+			if node, ok := definition.Defaults[index].nodePtr(); ok {
+				span = node.span
+			}
+
+			return RuntimeValue{}, sourceDiagnostic(lambda.Value.SourcePath, span, err)
 		}
 		defaultState := lambdaState
 		defaultState.StaticTypes = definition.Typing.TypeScope
@@ -1097,7 +1017,7 @@ func callRuntimeLambda(lambda RuntimeValue, args []RuntimeValue, names []string,
 			if isRuntimeCallable(ordered[index]) {
 				continue
 			}
-			parameterType = semtypes.Substitute(parameterType, substitutions)
+			parameterType = substituteTypeIfNeeded(parameterType, substitutions)
 			argumentAnalysis, known := inferRuntimeValueStaticType(ordered[index])
 			matches, compatible := staticTypeAssignable(argumentAnalysis.Type, parameterType, lambdaTypes, lambdaAnalysis)
 			if known && compatible && matches {
@@ -1109,14 +1029,14 @@ func callRuntimeLambda(lambda RuntimeValue, args []RuntimeValue, names []string,
 		}
 	}
 	types := lambdaTypes
-	body, err := specializeTypedExpressionReference(definition.Body, substitutions, types)
+	body, bodyType, err := specializeTypedExpressionForEval(definition.Body, substitutions, types)
 	if err != nil {
 		return RuntimeValue{}, sourceDiagnostic(lambda.Value.SourcePath, definition.ScopeSpan, err)
 	}
 	if definition.Typing != nil && definition.Typing.ReturnType != nil {
-		returnType := semtypes.Substitute(*definition.Typing.ReturnType, substitutions)
-		if staticTypeCompatibility(body.resolvedType, returnType, types).isDefinitelyIncompatible() {
-			return RuntimeValue{}, sourceDiagnostic(lambda.Value.SourcePath, definition.ScopeSpan, fmt.Errorf("lambda returns %s, expected %s", staticTypeName(body.resolvedType), staticTypeName(returnType)))
+		returnType := substituteTypeIfNeeded(*definition.Typing.ReturnType, substitutions)
+		if staticTypeCompatibility(bodyType, returnType, types).isDefinitelyIncompatible() {
+			return RuntimeValue{}, sourceDiagnostic(lambda.Value.SourcePath, definition.ScopeSpan, fmt.Errorf("lambda returns %s, expected %s", staticTypeName(bodyType), staticTypeName(returnType)))
 		}
 	}
 	for index, parameter := range definition.Parameters {
@@ -1130,16 +1050,21 @@ func callRuntimeLambda(lambda RuntimeValue, args []RuntimeValue, names []string,
 	}
 
 	for _, local := range definition.Locals {
-		expression, err := specializeTypedExpressionReference(local.Expression, substitutions, types)
+		expression, _, err := specializeTypedExpressionForEval(local.Expression, substitutions, types)
 		if err != nil {
-			return RuntimeValue{}, sourceDiagnostic(lambda.Value.SourcePath, expression.span, err)
+			span := local.Span
+			if node, ok := local.Expression.nodePtr(); ok {
+				span = node.span
+			}
+
+			return RuntimeValue{}, sourceDiagnostic(lambda.Value.SourcePath, span, err)
 		}
 		value, err := evaluateTypedExpressionRuntime(expression, &childState)
 		if err != nil {
 			return RuntimeValue{}, err
 		}
 		if local.Annotation != nil {
-			annotation := semtypes.Substitute(*local.Annotation, substitutions)
+			annotation := substituteTypeIfNeeded(*local.Annotation, substitutions)
 			checkValue := value
 			checkValue.Value.SourcePath = lambda.Value.SourcePath
 			checkValue.Value.Span = local.Span
@@ -1190,14 +1115,15 @@ func functionCallRuntimeArguments(parameters []FunctionTypeParameter, args []Run
 	return ordered, assigned, true
 }
 
-func evaluateTypedExpressionRuntime(expression typedExpression, state *EvaluationState) (RuntimeValue, error) {
+func evaluateTypedExpressionRuntime(reference typedExpressionRef, state *EvaluationState) (RuntimeValue, error) {
 	if state == nil {
 		return RuntimeValue{}, errors.New("evaluation state is nil")
 	}
-	return evaluateTypedExpressionRuntimeInScope(expression, state, state.Environment, state.RuntimeFrame)
+
+	return evaluateTypedExpressionRuntimeInScope(reference, state, state.Environment, state.RuntimeFrame)
 }
 
-func evaluateTypedExpressionRuntimeInScope(expression typedExpression, state *EvaluationState, environment map[string]RuntimeValue, frame *runtimeFrame) (RuntimeValue, error) {
+func evaluateTypedExpressionRuntimeInScope(reference typedExpressionRef, state *EvaluationState, environment map[string]RuntimeValue, frame *runtimeFrame) (RuntimeValue, error) {
 	if state == nil {
 		return RuntimeValue{}, errors.New("evaluation state is nil")
 	}
@@ -1205,7 +1131,7 @@ func evaluateTypedExpressionRuntimeInScope(expression typedExpression, state *Ev
 	if state.Allocations == nil {
 		session.Allocations = &runtimeAllocationBudget{}
 	}
-	value, err := expression.evaluate(typedEvaluationContext{
+	value, err := reference.Unit.evaluate(reference.ID, typedEvaluationContext{
 		runtimeEnv: environment, frame: frame, staticTypes: state.StaticTypes, types: state.Types,
 		stack: state.Stack, budget: state.Budget, allocations: state.Allocations, sourcePath: state.SourcePath, module: state.Module,
 	})
@@ -1347,9 +1273,8 @@ func inferRuntimeValueStaticType(value RuntimeValue) (TypeAnalysis, bool) {
 		}
 		function := ResolvedType{Name: typeFunction, Parameters: parameters, ReturnType: value.Lambda.Typing.ReturnType}
 		facts := TypeAnalysisFacts{}
-		if value.Lambda.Typing.InferenceBody != nil {
-			body := *value.Lambda.Typing.InferenceBody
-			facts.FunctionInference = &FunctionInference{TypedBody: &body, Bindings: maps.Clone(value.Lambda.Typing.TypeScope)}
+		if value.Lambda.Typing.InferenceBody.Unit != nil {
+			facts.FunctionInference = &FunctionInference{TypedBody: value.Lambda.Typing.InferenceBody, Bindings: maps.Clone(value.Lambda.Typing.TypeScope)}
 		}
 
 		return TypeAnalysis{Type: function, Facts: facts}, true

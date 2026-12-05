@@ -575,7 +575,7 @@ func resolveTypedForContinuation(continuation *typedForContinuation, state *Eval
 			return RuntimeValue{}, err
 		}
 		frame := parentFrame.childBinding(continuation.LoopName, item)
-		body := typedExpression{arenaUnit: continuation.Unit, arenaID: continuation.Body}
+		body := typedExpressionRef{Unit: continuation.Unit, ID: continuation.Body}
 		value, err := evaluateTypedExpressionRuntimeInScope(body, state, environment, frame)
 		if err != nil {
 			return RuntimeValue{}, err
@@ -941,11 +941,10 @@ func invokeRuntimeRule(rule RuntimeRule, value RuntimeValue, state *EvaluationSt
 	var failures []RuleFailure
 	for _, requirement := range rule.Requirements {
 		child.SourcePath = requirement.SourcePath
-		expression, ok := requirement.Expression.expression()
-		if !ok {
+		if !requirement.Expression.isValid() {
 			return nil, fmt.Errorf("line %d: rule %q require %q has an invalid typed expression reference", requirement.Line, rule.Name, requirement.Source)
 		}
-		condition, actual, err := evaluateRuntimeRuleRequirement(expression, &child, resolve)
+		condition, actual, err := evaluateRuntimeRuleRequirement(requirement.Expression, &child, resolve)
 		if err != nil {
 			return nil, fmt.Errorf("line %d: rule %q require %q: %w", requirement.Line, rule.Name, requirement.Source, err)
 		}
@@ -972,14 +971,13 @@ func invokeRuntimeRule(rule RuntimeRule, value RuntimeValue, state *EvaluationSt
 	return failures, nil
 }
 
-func evaluateRuntimeRuleRequirement(expression typedExpression, state *EvaluationState, resolve func(*RuntimeValue) error) (RuntimeValue, string, error) {
-	var ok bool
-	expression, ok = typedExpressionView(expression)
+func evaluateRuntimeRuleRequirement(reference typedExpressionRef, state *EvaluationState, resolve func(*RuntimeValue) error) (RuntimeValue, string, error) {
+	node, ok := reference.nodePtr()
 	if !ok {
 		return RuntimeValue{}, "", sourceDiagnostic(state.SourcePath, SourceSpan{}, errors.New("invalid typed arena expression ID"))
 	}
-	if expression.kind != typedExpressionBinary || !isBooleanComparisonOperator(expression.operator) || expression.left == nil || expression.right == nil {
-		condition, err := evaluateTypedExpressionRuntime(expression, state)
+	if node.kind != typedExpressionBinary || !isBooleanComparisonOperator(node.operator) || !node.left.present || !node.right.present {
+		condition, err := evaluateTypedExpressionRuntime(reference, state)
 		if err != nil {
 			return RuntimeValue{}, "", err
 		}
@@ -989,34 +987,34 @@ func evaluateRuntimeRuleRequirement(expression typedExpression, state *Evaluatio
 
 		return condition, "", nil
 	}
-	leftIsLiteral := isTypedScalarLiteral(*expression.left)
+	leftIsLiteral := isTypedScalarLiteral(typedExpressionRef{Unit: reference.Unit, ID: node.left.id})
 	context := typedEvaluationContext{
 		runtimeEnv: state.Environment, frame: state.RuntimeFrame, staticTypes: state.StaticTypes, types: state.Types,
 		stack: state.Stack, budget: state.Budget, sourcePath: state.SourcePath, module: state.Module,
 	}
 	if err := runtimeAllocationBudgetOf(state).consume(1); err != nil {
-		return RuntimeValue{}, "", sourceDiagnostic(state.SourcePath, expression.span, err)
+		return RuntimeValue{}, "", sourceDiagnostic(state.SourcePath, node.span, err)
 	}
 	if err := state.Budget.consumeStep(); err != nil {
-		return RuntimeValue{}, "", sourceDiagnostic(state.SourcePath, expression.span, err)
+		return RuntimeValue{}, "", sourceDiagnostic(state.SourcePath, node.span, err)
 	}
-	left, err := expression.left.evaluate(context)
+	left, err := reference.Unit.evaluate(node.left.id, context)
 	if err != nil {
 		return RuntimeValue{}, "", err
 	}
 	if err := resolve(&left); err != nil {
 		return RuntimeValue{}, "", err
 	}
-	right, err := expression.right.evaluate(context)
+	right, err := reference.Unit.evaluate(node.right.id, context)
 	if err != nil {
 		return RuntimeValue{}, "", err
 	}
 	if err := resolve(&right); err != nil {
 		return RuntimeValue{}, "", err
 	}
-	condition, err := applyRuntimeTypedBinary(expression.operator, left, right)
+	condition, err := applyRuntimeTypedBinary(node.operator, left, right)
 	if err != nil {
-		return RuntimeValue{}, "", sourceDiagnostic(state.SourcePath, expression.span, err)
+		return RuntimeValue{}, "", sourceDiagnostic(state.SourcePath, node.span, err)
 	}
 	if err := resolve(&condition); err != nil {
 		return RuntimeValue{}, "", err
@@ -1029,26 +1027,17 @@ func evaluateRuntimeRuleRequirement(expression typedExpression, state *Evaluatio
 	return condition, formatRuntimeDiagnosticValue(actual), nil
 }
 
-func isTypedScalarLiteral(expression typedExpression) bool {
-	if view, ok := typedExpressionView(expression); ok {
-		expression = view
-	} else {
+func isTypedScalarLiteral(reference typedExpressionRef) bool {
+	node, ok := reference.nodePtr()
+	if !ok {
 		return false
 	}
-	switch expression.kind {
+	switch node.kind {
 	case typedExpressionNull, typedExpressionBool, typedExpressionInteger, typedExpressionDecimal, typedExpressionString:
 		return true
 	default:
 		return false
 	}
-}
-
-func typedExpressionView(expression typedExpression) (typedExpression, bool) {
-	if expression.arenaUnit == nil {
-		return expression, true
-	}
-
-	return expression.arenaUnit.expression(expression.arenaID)
 }
 
 func runtimeKubernetesResourceTarget(value RuntimeValue) string {

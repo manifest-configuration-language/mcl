@@ -6,186 +6,184 @@ import (
 	semtypes "github.com/manifest-configuration-language/mcl/internal/types"
 )
 
-func typePrimitiveListExpression(expression Expr, inferred ResolvedType, contexts ...typedEvaluationContext) (typedExpression, bool) {
+func typePrimitiveListExpression(unit *typedUnit, expression Expr, inferred ResolvedType, contexts ...typedEvaluationContext) (typedNode, bool) {
 	context := typedContext(contexts)
 	if _, ok := expression.(*EmptyListExpr); ok {
 		if _, isList := staticListElement(inferred, context.types); !isList {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 
-		return typedExpression{kind: typedExpressionList, span: expression.ExprSpan(), resolvedType: inferred}, true
+		return typedNode{kind: typedExpressionList, span: expression.ExprSpan(), resolvedType: inferred}, true
 	}
 	node, ok := expression.(*ListExpr)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	elementType, isList := staticListElement(inferred, context.types)
 	if !isList {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
-	typed := typedExpression{kind: typedExpressionList, span: node.Span, items: make([]typedExpression, 0, len(node.Items))}
+	typed := typedNode{kind: typedExpressionList, span: node.Span, items: make([]typedNodeItem, 0, len(node.Items))}
 	for _, item := range node.Items {
 		index := len(typed.items)
 		if index < len(node.Spreads) && node.Spreads[index] {
 			listType := ResolvedType{Name: typeList, Element: &elementType}
 			itemType, known, err := context.inferType(item)
 			if err != nil {
-				return typedExpression{}, false
+				return typedNode{}, false
 			}
 			if known && itemType.Name != typeAny {
 				itemElement, isList := staticListElement(itemType, context.types)
 				if !isList {
-					return typedExpression{}, false
+					return typedNode{}, false
 				}
 				if staticTypeCompatibility(itemElement, elementType, context.types).isDefinitelyIncompatible() {
-					typedItem, ok := typeExpression(item, itemType, context)
+					itemID, ok := typeExpressionToUnit(unit, item, itemType, context)
 					if !ok {
-						return typedExpression{}, false
+						return typedNode{}, false
 					}
-					typedItem.spread = true
-					typed.items = append(typed.items, typedItem)
+					typed.items = append(typed.items, typedNodeItem{id: itemID, spread: true})
 
 					continue
 				}
 			}
-			typedItem, ok := typeExpressionWithInferredExpected(item, listType, context)
+			itemID, ok := typeExpressionWithInferredExpected(unit, item, listType, context)
 			if !ok {
-				return typedExpression{}, false
+				return typedNode{}, false
 			}
-			typedItem.spread = true
-			typed.items = append(typed.items, typedItem)
+			typed.items = append(typed.items, typedNodeItem{id: itemID, spread: true})
 
 			continue
 		}
 		itemType, known, err := context.inferType(item)
 		if err != nil {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 		if !known {
-			typedItem, ok := typeExpressionWithInferredExpected(item, elementType, context)
+			itemID, ok := typeExpressionWithInferredExpected(unit, item, elementType, context)
 			if !ok {
-				return typedExpression{}, false
+				return typedNode{}, false
 			}
-			typed.items = append(typed.items, typedItem)
+			typed.items = append(typed.items, typedNodeItem{id: itemID})
 
 			continue
 		}
 		if !typedExpressionAssignable(item, itemType, elementType, context) {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
-		typedItem, ok := typeExpressionWithExpectedCollections(item, itemType, elementType, context)
+		itemID, ok := typeExpressionWithExpectedCollections(unit, item, itemType, elementType, context)
 		if !ok {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
-		typed.items = append(typed.items, typedItem)
+		typed.items = append(typed.items, typedNodeItem{id: itemID})
 	}
 
 	return typed, true
 }
 
-func typePrimitiveMapExpression(expression Expr, inferred ResolvedType, contexts ...typedEvaluationContext) (typedExpression, bool) {
+func typePrimitiveMapExpression(unit *typedUnit, expression Expr, inferred ResolvedType, contexts ...typedEvaluationContext) (typedNode, bool) {
 	context := typedContext(contexts)
 	node, ok := expression.(*MapExpr)
 	if !ok {
 		if _, empty := expression.(*EmptyMapExpr); empty && isStaticMapType(inferred, context.types) {
-			return typedExpression{kind: typedExpressionMap, span: expression.ExprSpan()}, true
+			return typedNode{kind: typedExpressionMap, span: expression.ExprSpan()}, true
 		}
 
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	if !isStaticMapType(inferred, context.types) {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
-	typed := typedExpression{kind: typedExpressionMap, span: node.Span, entries: make([]typedMapEntry, 0, len(node.Entries))}
+	typed := typedNode{kind: typedExpressionMap, span: node.Span, entries: make([]typedNodeMapEntry, 0, len(node.Entries))}
 	seen := make(map[string]struct{}, len(node.Entries))
 	var dynamicValueType *ResolvedType
 	for _, entry := range node.Entries {
 		key := entry.Key
-		var keyExpression *typedExpression
+		var keyExpression typedNodeChild
 		if entry.KeyExpr != nil {
 			keyType, known, err := context.inferType(entry.KeyExpr)
 			if err != nil || !known || !staticIndexKeyIs(keyType, typeString, context.types) {
-				return typedExpression{}, false
+				return typedNode{}, false
 			}
-			child, ok := typeExpression(entry.KeyExpr, keyType, context)
+			keyID, ok := typeExpressionToUnit(unit, entry.KeyExpr, keyType, context)
 			if !ok {
-				return typedExpression{}, false
+				return typedNode{}, false
 			}
-			keyExpression = &child
+			keyExpression = childRef(keyID)
 		} else if _, exists := seen[key]; exists {
-			return typedExpression{}, false
+			return typedNode{}, false
 		} else {
 			seen[key] = struct{}{}
 		}
-		fieldType, exists := staticMapValueType(inferred, key, keyExpression == nil, context.types)
+		fieldType, exists := staticMapValueType(inferred, key, !keyExpression.present, context.types)
 		if !exists {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 		valueType, known, err := context.inferType(entry.Value)
 		if err != nil {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 		if !known {
-			if keyExpression != nil {
+			if keyExpression.present {
 				if dynamicValueType != nil && !semtypes.Equal(*dynamicValueType, fieldType) {
-					return typedExpression{}, false
+					return typedNode{}, false
 				}
 				if dynamicValueType == nil {
 					dynamicValueType = new(fieldType)
 				}
 			}
-			value, ok := typeExpressionWithInferredExpected(entry.Value, fieldType, context)
+			valueID, ok := typeExpressionWithInferredExpected(unit, entry.Value, fieldType, context)
 			if !ok {
-				return typedExpression{}, false
+				return typedNode{}, false
 			}
-			typed.entries = append(typed.entries, typedMapEntry{key: key, keySpan: entry.KeySpan, keyExpression: keyExpression, value: value})
+			typed.entries = append(typed.entries, typedNodeMapEntry{key: key, keySpan: entry.KeySpan, keyExpression: keyExpression, value: valueID})
 
 			continue
 		}
-		if keyExpression != nil {
+		if keyExpression.present {
 			if dynamicValueType != nil && !semtypes.Equal(*dynamicValueType, valueType) {
-				return typedExpression{}, false
+				return typedNode{}, false
 			}
 			if dynamicValueType == nil {
 				dynamicValueType = new(valueType)
 			}
 		}
 		if !typedExpressionAssignable(entry.Value, valueType, fieldType, context) {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
-		value, ok := typeExpressionWithExpectedCollections(entry.Value, valueType, fieldType, context)
+		valueID, ok := typeExpressionWithExpectedCollections(unit, entry.Value, valueType, fieldType, context)
 		if !ok {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
-		typed.entries = append(typed.entries, typedMapEntry{key: key, keySpan: entry.KeySpan, keyExpression: keyExpression, value: value})
+		typed.entries = append(typed.entries, typedNodeMapEntry{key: key, keySpan: entry.KeySpan, keyExpression: keyExpression, value: valueID})
 	}
 
 	return typed, true
 }
 
-func typeExpressionWithInferredExpected(expression Expr, expected ResolvedType, context typedEvaluationContext) (typedExpression, bool) {
+func typeExpressionWithInferredExpected(unit *typedUnit, expression Expr, expected ResolvedType, context typedEvaluationContext) (ExprID, bool) {
 	inferred, known, err := inferStaticExprTypeWithExpected(expression, expected, context.staticTypes, context.types)
 	if err != nil || !known {
-		return typedExpression{}, false
+		return 0, false
 	}
 	actual, actualKnown, err := context.inferType(expression)
 	if err != nil {
-		return typedExpression{}, false
+		return 0, false
 	}
 	if actualKnown && actual.Name != typeAny && !typedExpressionAssignable(expression, actual, expected, context) {
-		return typedExpression{}, false
+		return 0, false
 	}
 
-	return typeExpression(expression, inferred, context)
+	return typeExpressionToUnit(unit, expression, inferred, context)
 }
 
-func typeExpressionWithExpectedCollections(expression Expr, actual, expected ResolvedType, context typedEvaluationContext) (typedExpression, bool) {
+func typeExpressionWithExpectedCollections(unit *typedUnit, expression Expr, actual, expected ResolvedType, context typedEvaluationContext) (ExprID, bool) {
 	inferred, known, err := inferStaticExprTypeWithExpected(expression, expected, context.staticTypes, context.types)
 	if err != nil || !known || !typedExpressionAssignable(expression, actual, expected, context) {
-		return typedExpression{}, false
+		return 0, false
 	}
 
-	return typeExpression(expression, inferred, context)
+	return typeExpressionToUnit(unit, expression, inferred, context)
 }
 
 func typedExpressionAssignable(expression Expr, actual, expected ResolvedType, context typedEvaluationContext) bool {
@@ -345,58 +343,58 @@ func staticMapValueType(typeExpr ResolvedType, key string, hasConstantKey bool, 
 	return ResolvedType{}, false
 }
 
-func typeRuntimeIndexAccess(expression Expr, inferred ResolvedType, context typedEvaluationContext) (typedExpression, bool) {
+func typeRuntimeIndexAccess(unit *typedUnit, expression Expr, inferred ResolvedType, context typedEvaluationContext) (typedNode, bool) {
 	node, ok := expression.(*IndexExpr)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	baseType, baseKnown, err := context.inferType(node.Base)
 	if err != nil || !baseKnown {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	keyType, keyKnown, err := context.inferType(node.Key)
 	if err != nil || !keyKnown {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	resolvedBaseType, baseResolvable := resolveStaticAlias(baseType, context.types, make(map[string]bool))
 	resolvedKeyType, keyResolvable := resolveStaticAlias(keyType, context.types, make(map[string]bool))
 	if !baseResolvable || !keyResolvable {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	keyAnalysis, keyAnalysisKnown, err := context.inferAnalysis(node.Key)
 	if err != nil {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	indexType, indexKnown, err := staticIndexExprTypeWithConstant(resolvedBaseType, resolvedKeyType, context.types, keyAnalysis.Facts.ConstantString, keyAnalysisKnown && keyAnalysis.Facts.ConstantStringKnown)
 	if err != nil || !indexKnown {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	if !staticTypeCompatibility(indexType, inferred, context.types).isAssignable() {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
-	base, ok := typeExpression(node.Base, baseType, context)
+	baseID, ok := typeExpressionToUnit(unit, node.Base, baseType, context)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
-	key, ok := typeExpression(node.Key, keyType, context)
+	keyID, ok := typeExpressionToUnit(unit, node.Key, keyType, context)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 
-	return typedExpression{kind: typedExpressionIndexAccess, span: node.Span, left: &base, right: &key}, true
+	return typedNode{kind: typedExpressionIndexAccess, span: node.Span, left: childRef(baseID), right: childRef(keyID)}, true
 }
 
-func typeBooleanSubexpression(expression Expr, contexts ...typedEvaluationContext) (typedExpression, bool) {
+func typeBooleanSubexpression(unit *typedUnit, expression Expr, contexts ...typedEvaluationContext) (ExprID, bool) {
 	context := typedContext(contexts)
 	inferred, known, err := context.inferType(expression)
 	if err != nil || !known {
-		return typedExpression{}, false
+		return 0, false
 	}
 	if !staticTypeCompatibility(inferred, ResolvedType{Name: typeBool}, context.types).isAssignable() {
-		return typedExpression{}, false
+		return 0, false
 	}
 
-	return typeExpression(expression, inferred, context)
+	return typeExpressionToUnit(unit, expression, inferred, context)
 }
 
 func typedContext(contexts []typedEvaluationContext) typedEvaluationContext {

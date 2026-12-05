@@ -3,30 +3,29 @@ package engine
 import "testing"
 
 func TestDeferredExpressionContinuationsRetainArenaIDsOnClone(t *testing.T) {
-	unit, rootID := newTypedUnit(typedExpression{
-		kind: typedExpressionList,
-		items: []typedExpression{
-			{
-				kind: typedExpressionBinary, operator: typedOperatorAnd,
-				left:  &typedExpression{kind: typedExpressionBool, bool: true},
-				right: &typedExpression{kind: typedExpressionReference, text: "right"},
-			},
-			{
-				kind:      typedExpressionConditional,
-				condition: &typedExpression{kind: typedExpressionReference, text: "condition"},
-				thenBranch: &typedExpression{
-					kind: typedExpressionReference, text: "then",
-				},
-				elseBranch: &typedExpression{kind: typedExpressionReference, text: "else"},
-			},
-			{
-				kind: typedExpressionMap,
-				entries: []typedMapEntry{{
-					keyExpression: &typedExpression{kind: typedExpressionReference, text: "key"},
-					value:         typedExpression{kind: typedExpressionString, text: "value"},
-				}},
-			},
-		},
+	unit := &typedUnit{}
+	trueID := unit.addNode(typedNode{kind: typedExpressionBool, bool: true})
+	rightID := unit.addNode(typedNode{kind: typedExpressionReference, text: "right"})
+	binaryID := unit.addNode(typedNode{
+		kind: typedExpressionBinary, operator: typedOperatorAnd,
+		left: childRef(trueID), right: childRef(rightID),
+	})
+	condID := unit.addNode(typedNode{kind: typedExpressionReference, text: "condition"})
+	thenID := unit.addNode(typedNode{kind: typedExpressionReference, text: "then"})
+	elseID := unit.addNode(typedNode{kind: typedExpressionReference, text: "else"})
+	conditionalID := unit.addNode(typedNode{
+		kind: typedExpressionConditional, condition: childRef(condID),
+		thenBranch: childRef(thenID), elseBranch: childRef(elseID),
+	})
+	keyID := unit.addNode(typedNode{kind: typedExpressionReference, text: "key"})
+	valID := unit.addNode(typedNode{kind: typedExpressionString, text: "value"})
+	mapID := unit.addNode(typedNode{
+		kind:    typedExpressionMap,
+		entries: []typedNodeMapEntry{{keyExpression: childRef(keyID), value: valID}},
+	})
+	rootID := unit.addNode(typedNode{
+		kind:  typedExpressionList,
+		items: []typedNodeItem{{id: binaryID}, {id: conditionalID}, {id: mapID}},
 	})
 	root, ok := unit.node(rootID)
 	if !ok || len(root.items) != 3 {
@@ -45,13 +44,10 @@ func TestDeferredExpressionContinuationsRetainArenaIDsOnClone(t *testing.T) {
 		t.Fatalf("arena map = %#v, want a dynamic key ID", mapNode)
 	}
 
-	right := newTypedExpressionRef(typedExpression{arenaUnit: unit, arenaID: binary.right.id})
-	thenBranch := newTypedExpressionRef(typedExpression{arenaUnit: unit, arenaID: conditional.thenBranch.id})
-	elseBranch := newTypedExpressionRef(typedExpression{arenaUnit: unit, arenaID: conditional.elseBranch.id})
-	key := newTypedExpressionRef(typedExpression{arenaUnit: unit, arenaID: mapNode.entries[0].keyExpression.id})
-	if right.Unit != unit || thenBranch.Unit != unit || elseBranch.Unit != unit || key.Unit != unit {
-		t.Fatal("arena expression references copied an existing unit")
-	}
+	right := typedExpressionRef{Unit: unit, ID: binary.right.id}
+	thenBranch := typedExpressionRef{Unit: unit, ID: conditional.thenBranch.id}
+	elseBranch := typedExpressionRef{Unit: unit, ID: conditional.elseBranch.id}
+	key := typedExpressionRef{Unit: unit, ID: mapNode.entries[0].keyExpression.id}
 	value := RuntimeValue{
 		Value: runtimeValueData{Kind: Map},
 		Map:   []RuntimeEntry{{KeyExpression: &key}},
@@ -83,18 +79,23 @@ func TestDeferredExpressionContinuationsRetainArenaIDsOnClone(t *testing.T) {
 }
 
 func TestDeferredArenaOperatorsUseCapturedFrameAndResolveNestedValues(t *testing.T) {
-	unit, rootID := newTypedUnit(typedExpression{kind: typedExpressionList, items: []typedExpression{
-		{kind: typedExpressionReference, text: "right"},
-		{kind: typedExpressionReference, text: "selected"},
-	}})
+	unit := &typedUnit{}
+	item0ID := unit.addNode(typedNode{kind: typedExpressionReference, text: "right"})
+	item1ID := unit.addNode(typedNode{kind: typedExpressionReference, text: "selected"})
+	rootID := unit.addNode(typedNode{
+		kind:  typedExpressionList,
+		items: []typedNodeItem{{id: item0ID}, {id: item1ID}},
+	})
 	root, ok := unit.node(rootID)
 	if !ok || len(root.items) != 2 {
 		t.Fatalf("arena root = %#v, want two child IDs", root)
 	}
+	capturedUnit := &typedUnit{}
+	capturedID := capturedUnit.addNode(typedNode{kind: typedExpressionString, text: "captured"})
 	frame := newRuntimeRootFrame(map[string]RuntimeValue{
 		"right": {Value: runtimeValueData{Kind: Bool, Bool: true}},
 		"selected": {Deferred: &typedContinuation{
-			Expression: typedExpression{kind: typedExpressionString, text: "captured"},
+			Expression: typedExpressionRef{Unit: capturedUnit, ID: capturedID},
 		}},
 	})
 	leftPending := &typedContinuation{}
@@ -117,7 +118,7 @@ func TestDeferredArenaOperatorsUseCapturedFrameAndResolveNestedValues(t *testing
 		return nil
 	}
 
-	rightRef := newTypedExpressionRef(typedExpression{arenaUnit: unit, arenaID: root.items[0].id})
+	rightRef := typedExpressionRef{Unit: unit, ID: root.items[0].id}
 	binary, err := resolveTypedBinaryContinuation(&typedBinaryContinuation{
 		Operator: typedOperatorAnd, Left: RuntimeValue{Deferred: leftPending},
 		RightExpression: &rightRef, Frame: frame,
@@ -134,7 +135,7 @@ func TestDeferredArenaOperatorsUseCapturedFrameAndResolveNestedValues(t *testing
 	}
 	conditional, err := resolveTypedConditionalContinuation(&typedConditionalContinuation{
 		Condition:  RuntimeValue{Deferred: conditionPending},
-		ThenBranch: newTypedExpressionRef(typedExpression{arenaUnit: unit, arenaID: root.items[1].id}),
+		ThenBranch: typedExpressionRef{Unit: unit, ID: root.items[1].id},
 		ElseBranch: typedExpressionRef{Unit: unit, ID: ExprID(len(unit.nodes)) /* #nosec G115 -- this test constructs fewer than ten arena nodes. */},
 		Frame:      frame,
 	}, state, resolve)
@@ -144,21 +145,23 @@ func TestDeferredArenaOperatorsUseCapturedFrameAndResolveNestedValues(t *testing
 }
 
 func TestDynamicArenaMapKeyRetainsFrameAndResolvesNestedDeferredValue(t *testing.T) {
-	unit, bodyID := newTypedUnit(typedExpression{
-		kind: typedExpressionMap,
-		entries: []typedMapEntry{{
-			keyExpression: &typedExpression{kind: typedExpressionReference, text: "key"},
-			value:         typedExpression{kind: typedExpressionString, text: "value"},
-		}},
+	unit := &typedUnit{}
+	keyID := unit.addNode(typedNode{kind: typedExpressionReference, text: "key"})
+	valID := unit.addNode(typedNode{kind: typedExpressionString, text: "value"})
+	bodyID := unit.addNode(typedNode{
+		kind:    typedExpressionMap,
+		entries: []typedNodeMapEntry{{keyExpression: childRef(keyID), value: valID}},
 	})
 	state := &EvaluationState{
 		EvaluationSession: &EvaluationSession{Budget: &functionBudget{}, Allocations: &runtimeAllocationBudget{}},
 		Environment:       map[string]RuntimeValue{"key": {Value: runtimeValueData{Kind: String, Text: "wrong-environment"}}},
 	}
+	capturedUnit := &typedUnit{}
+	capturedKeyID := capturedUnit.addNode(typedNode{kind: typedExpressionString, text: "captured-key"})
 	frame := newRuntimeRootFrame(map[string]RuntimeValue{
-		"key": {Deferred: &typedContinuation{Expression: typedExpression{kind: typedExpressionString, text: "captured-key"}}},
+		"key": {Deferred: &typedContinuation{Expression: typedExpressionRef{Unit: capturedUnit, ID: capturedKeyID}}},
 	})
-	value, err := evaluateTypedExpressionRuntimeInScope(typedExpression{arenaUnit: unit, arenaID: bodyID}, state, nil, frame)
+	value, err := evaluateTypedExpressionRuntimeInScope(typedExpressionRef{Unit: unit, ID: bodyID}, state, nil, frame)
 	if err != nil {
 		t.Fatal(err)
 	}

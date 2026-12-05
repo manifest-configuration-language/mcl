@@ -4,34 +4,34 @@ import "testing"
 
 func TestRuntimeLambdaBodyDefaultsAndLocalsShareArenaAfterClone(t *testing.T) {
 	stringType := ResolvedType{Name: typeString}
-	expression := typedExpression{
-		kind: typedExpressionList,
-		items: []typedExpression{
-			{kind: typedExpressionReference, text: "combined", resolvedType: stringType},
-			{kind: typedExpressionString, text: "suffix", resolvedType: stringType},
-			{
-				kind: typedExpressionBinary, operator: typedOperatorAdd, resolvedType: stringType,
-				left:  &typedExpression{kind: typedExpressionReference, text: "prefix", resolvedType: stringType},
-				right: &typedExpression{kind: typedExpressionReference, text: "suffix", resolvedType: stringType},
-			},
-		},
-	}
-	unit, rootID := newTypedUnit(expression)
+	unit := &typedUnit{}
+	bodyID := unit.addNode(typedNode{kind: typedExpressionReference, text: "combined", resolvedType: stringType})
+	defaultID := unit.addNode(typedNode{kind: typedExpressionString, text: "suffix", resolvedType: stringType})
+	prefixID := unit.addNode(typedNode{kind: typedExpressionReference, text: "prefix", resolvedType: stringType})
+	suffixID := unit.addNode(typedNode{kind: typedExpressionReference, text: "suffix", resolvedType: stringType})
+	localID := unit.addNode(typedNode{
+		kind: typedExpressionBinary, operator: typedOperatorAdd, resolvedType: stringType,
+		left: childRef(prefixID), right: childRef(suffixID),
+	})
+	rootID := unit.addNode(typedNode{
+		kind:  typedExpressionList,
+		items: []typedNodeItem{{id: bodyID}, {id: defaultID}, {id: localID}},
+	})
 	root, ok := unit.node(rootID)
 	if !ok || len(root.items) != 3 {
 		t.Fatalf("arena root = %#v, want body, default, and local expression IDs", root)
 	}
-	defaults := []typedExpressionRef{{}, newTypedExpressionRef(typedExpression{arenaUnit: unit, arenaID: root.items[1].id})}
+	defaults := []typedExpressionRef{{}, {Unit: unit, ID: root.items[1].id}}
 	returnType := stringType
 	lambda := RuntimeValue{
 		Value: runtimeValueData{Kind: Lambda, SourcePath: "test.mcl"},
 		Lambda: &typedLambda{
 			Parameters: []string{"prefix", "suffix"}, Defaults: defaults,
 			Locals: []typedLocalBinding{{
-				Name: "combined", Expression: newTypedExpressionRef(typedExpression{arenaUnit: unit, arenaID: root.items[2].id}),
+				Name: "combined", Expression: typedExpressionRef{Unit: unit, ID: root.items[2].id},
 				Annotation: &stringType,
 			}},
-			Body: newTypedExpressionRef(typedExpression{arenaUnit: unit, arenaID: root.items[0].id}),
+			Body: typedExpressionRef{Unit: unit, ID: root.items[0].id},
 			Typing: &LambdaTyping{
 				ParameterTypes: []ResolvedType{stringType, stringType}, ReturnType: &returnType,
 				TypeScope: map[string]TypeAnalysis{
@@ -69,18 +69,18 @@ func TestRuntimeLambdaBodyDefaultsAndLocalsShareArenaAfterClone(t *testing.T) {
 }
 
 func TestEvaluatedArenaLambdaRetainsBodyReference(t *testing.T) {
-	body := typedExpression{kind: typedExpressionReference, text: "value"}
+	unit := &typedUnit{}
+	bodyID := unit.addNode(typedNode{kind: typedExpressionReference, text: "value"})
 	typing := &LambdaTyping{
 		ParameterTypes: []ResolvedType{{Name: typeString}}, ReturnType: new(ResolvedType{Name: typeString}),
 		TypeScope:     map[string]TypeAnalysis{"value": {Type: ResolvedType{Name: typeString}}},
 		Types:         make(map[string]ResolvedType),
-		InferenceBody: &body,
+		InferenceBody: typedExpressionRef{Unit: unit, ID: bodyID},
 	}
-	expression := typedExpression{
+	lambdaID := unit.addNode(typedNode{
 		kind: typedExpressionLambda, parameters: []string{"value"},
-		operand: &body, lambdaTyping: typing,
-	}
-	unit, lambdaID := newTypedUnit(expression)
+		operand: childRef(bodyID), lambdaTyping: typing,
+	})
 	lambdaNode, ok := unit.node(lambdaID)
 	if !ok || !lambdaNode.operand.present {
 		t.Fatal("arena Lambda has no body node")
@@ -90,7 +90,7 @@ func TestEvaluatedArenaLambdaRetainsBodyReference(t *testing.T) {
 		Environment:       make(map[string]RuntimeValue),
 		Types:             make(map[string]ResolvedType),
 	}
-	lambda, err := evaluateTypedExpressionRuntime(typedExpression{arenaUnit: unit, arenaID: lambdaID}, state)
+	lambda, err := evaluateTypedExpressionRuntime(typedExpressionRef{Unit: unit, ID: lambdaID}, state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestEvaluatedArenaLambdaRetainsBodyReference(t *testing.T) {
 		t.Fatalf("evaluated Lambda body ref = (%p, %d), want (%p, %d)", lambda.Lambda.Body.Unit, lambda.Lambda.Body.ID, unit, lambdaNode.operand.id)
 	}
 	cloned := cloneRuntimeValueGraph(lambda, nil)
-	if cloned.Lambda.Typing.InferenceBody == nil || cloned.Lambda.Typing.InferenceBody.arenaUnit != unit || cloned.Lambda.Typing.InferenceBody.arenaID != lambdaNode.operand.id {
+	if cloned.Lambda.Typing.InferenceBody.Unit != unit || cloned.Lambda.Typing.InferenceBody.ID != lambdaNode.operand.id {
 		t.Fatal("cloned Lambda inference body did not retain the body arena reference")
 	}
 	result, err := callRuntimeLambda(cloned, []RuntimeValue{{Value: runtimeValueData{Kind: String, Text: "value"}}}, nil, state)
@@ -114,20 +114,20 @@ func TestArenaLambdaReturnValidationPreservesListSpreadElementTypes(t *testing.T
 	integerType := ResolvedType{Name: typeInt}
 	listElementType := integerType
 	listType := ResolvedType{Name: typeList, Element: &listElementType}
-	body := typedExpression{
+	unit := &typedUnit{}
+	itemsID := unit.addNode(typedNode{kind: typedExpressionReference, text: "items", resolvedType: listType})
+	threeID := unit.addNode(typedNode{kind: typedExpressionInteger, text: "3", resolvedType: integerType})
+	bodyID := unit.addNode(typedNode{
 		kind: typedExpressionList, resolvedType: listType,
-		items: []typedExpression{
-			{
-				kind: typedExpressionReference, text: "items", resolvedType: listType, spread: true,
-			},
-			{kind: typedExpressionInteger, text: "3", resolvedType: integerType},
+		items: []typedNodeItem{
+			{id: itemsID, spread: true},
+			{id: threeID},
 		},
-	}
-	unit, bodyID := newTypedUnit(body)
+	})
 	lambda := RuntimeValue{
 		Value: runtimeValueData{Kind: Lambda},
 		Lambda: &typedLambda{
-			Parameters: []string{"items"}, Body: newTypedExpressionRef(typedExpression{arenaUnit: unit, arenaID: bodyID}),
+			Parameters: []string{"items"}, Body: typedExpressionRef{Unit: unit, ID: bodyID},
 			Typing: &LambdaTyping{
 				ParameterTypes: []ResolvedType{listType}, ReturnType: &listType,
 				TypeScope: map[string]TypeAnalysis{"items": {Type: listType}}, Types: make(map[string]ResolvedType),

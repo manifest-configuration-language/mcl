@@ -153,12 +153,11 @@ func inferStaticFunctionCall(calleeAnalysis TypeAnalysis, callArguments []Expr, 
 				delete(lambdaBindings, parameter.Name)
 			}
 		}
-		if inference.TypedBody != nil {
-			specialized, err := specializeTypedExpression(*inference.TypedBody, typeSubstitutions, types)
+		if inference.TypedBody.Unit != nil {
+			returnType, err := specializeTypedExpressionType(inference.TypedBody, typeSubstitutions, types)
 			if err != nil {
 				return ResolvedType{}, false, fmt.Errorf("lambda body: %w", err)
 			}
-			returnType := specialized.resolvedType
 			if calleeType.ReturnType != nil {
 				expectedReturnType := semtypes.Substitute(*calleeType.ReturnType, typeSubstitutions)
 				matches, compatible := staticTypeAssignable(returnType, expectedReturnType, types)

@@ -32,10 +32,13 @@ func TestLambdaCapturesRuntimeFrame(t *testing.T) {
 		Stack:             make(map[string]bool),
 	}
 	context := typedEvaluationContext{runtimeEnv: bindings, budget: state.Budget, allocations: state.Allocations}
-	lambda, err := (typedExpression{
-		kind: typedExpressionLambda, operand: &typedExpression{kind: typedExpressionReference, text: "outer"},
+	unit := &typedUnit{}
+	outerID := unit.addNode(typedNode{kind: typedExpressionReference, text: "outer"})
+	lambdaID := unit.addNode(typedNode{
+		kind: typedExpressionLambda, operand: childRef(outerID),
 		lambdaTyping: &LambdaTyping{},
-	}).evaluate(context)
+	})
+	lambda, err := unit.evaluate(lambdaID, context)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +88,8 @@ func TestCloningLambdaFramePreservesNodeCloneSemantics(t *testing.T) {
 }
 
 func TestCloningDeferredForSharesImmutableTypedUnit(t *testing.T) {
-	unit, bodyID := newTypedUnit(typedExpression{kind: typedExpressionString, text: "body"})
+	unit := &typedUnit{}
+	bodyID := unit.addNode(typedNode{kind: typedExpressionString, text: "body"})
 	deferred := RuntimeValue{Deferred: &typedContinuation{For: &typedForContinuation{Unit: unit, Body: bodyID}}}
 
 	cloned := cloneRuntimeValueGraph(deferred, nil)
@@ -102,17 +106,17 @@ func TestCloningDeferredForSharesImmutableTypedUnit(t *testing.T) {
 }
 
 func TestTypedUnitStoresChildrenAsArenaIDsAndEvaluatesDeferredBody(t *testing.T) {
-	body := typedExpression{
-		kind: typedExpressionMap,
-		entries: []typedMapEntry{{
-			key: "result", value: typedExpression{
-				kind: typedExpressionBinary, operator: typedOperatorAdd,
-				left:  &typedExpression{kind: typedExpressionReference, text: "item"},
-				right: &typedExpression{kind: typedExpressionInteger, text: "2"},
-			},
-		}},
-	}
-	unit, bodyID := newTypedUnit(body)
+	unit := &typedUnit{}
+	itemID := unit.addNode(typedNode{kind: typedExpressionReference, text: "item"})
+	twoID := unit.addNode(typedNode{kind: typedExpressionInteger, text: "2"})
+	addID := unit.addNode(typedNode{
+		kind: typedExpressionBinary, operator: typedOperatorAdd,
+		left: childRef(itemID), right: childRef(twoID),
+	})
+	bodyID := unit.addNode(typedNode{
+		kind:    typedExpressionMap,
+		entries: []typedNodeMapEntry{{key: "result", value: addID}},
+	})
 	if len(unit.nodes) != 4 {
 		t.Fatalf("arena node count = %d, want map, binary, and two operands", len(unit.nodes))
 	}
@@ -124,7 +128,7 @@ func TestTypedUnitStoresChildrenAsArenaIDsAndEvaluatesDeferredBody(t *testing.T)
 	if !ok || binary.kind != typedExpressionBinary || !binary.left.present || !binary.right.present {
 		t.Fatalf("arena binary = %#v, want two ExprID child edges", binary)
 	}
-	if _, err := (typedExpression{arenaUnit: unit, arenaID: ExprID(len(unit.nodes)) /* #nosec G115 -- this test constructs fewer than ten arena nodes. */}).evaluate(typedEvaluationContext{}); err == nil {
+	if _, err := unit.evaluate(ExprID(len(unit.nodes)), typedEvaluationContext{}); err == nil { /* #nosec G115 -- this test constructs fewer than ten arena nodes. */
 		t.Fatal("evaluation accepted an ExprID outside the typed arena")
 	}
 
@@ -175,8 +179,9 @@ func TestCloningDynamicKeyFramePreservesNodeIdentity(t *testing.T) {
 	frame := newRuntimeRootFrame(map[string]RuntimeValue{
 		"target": {Value: runtimeValueData{Kind: Node, NodeID: identity}},
 	})
-	expression := typedExpression{kind: typedExpressionReference, text: "target"}
-	expressionRef := newTypedExpressionRef(expression)
+	unit := &typedUnit{}
+	targetID := unit.addNode(typedNode{kind: typedExpressionReference, text: "target"})
+	expressionRef := typedExpressionRef{Unit: unit, ID: targetID}
 	value := RuntimeValue{
 		Value: runtimeValueData{Kind: Map},
 		Map:   []RuntimeEntry{{KeyExpression: &expressionRef, KeyFrame: frame}},

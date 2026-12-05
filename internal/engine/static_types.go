@@ -307,12 +307,11 @@ func inferStaticHigherOrder(function string, analysis TypeAnalysis, inputs []Res
 		}
 	}
 	returnType := signature.ReturnType
-	if functionInference != nil && functionInference.TypedBody != nil {
-		specialized, err := specializeTypedExpression(*functionInference.TypedBody, typeSubstitutions, types)
+	if functionInference != nil && functionInference.TypedBody.Unit != nil {
+		inferred, err := specializeTypedExpressionType(functionInference.TypedBody, typeSubstitutions, types)
 		if err != nil {
 			return ResolvedType{}, false, fmt.Errorf("%s function body: %w", function, err)
 		}
-		inferred := specialized.resolvedType
 		if returnType == nil || containsLambdaTypeVariableType(*returnType) {
 			returnType = &inferred
 		}

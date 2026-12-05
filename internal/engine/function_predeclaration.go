@@ -306,6 +306,14 @@ func compileFunctionDeclaration(declaration *FunctionDeclaration, state *Evaluat
 		defaultBindings = make(map[string]TypeAnalysis)
 	}
 	defaultBindings[declaration.Name] = signature
+	totalNodes := countLoweredExprNodes(definition.Expression)
+	for _, parameter := range definition.Parameters {
+		totalNodes += countLoweredExprNodes(parameter.Default)
+	}
+	for _, local := range definition.Locals {
+		totalNodes += countLoweredExprNodes(local.Expression)
+	}
+	unit := newTypedUnitWithCapacity(totalNodes)
 	for index, parameter := range definition.Parameters {
 		parameterNames[index] = parameter.Name
 		parameterSpans[index] = parameter.Span
@@ -322,14 +330,14 @@ func compileFunctionDeclaration(declaration *FunctionDeclaration, state *Evaluat
 			if !known || staticTypeCompatibility(analysis.Type, parameterType, state.Types).isDefinitelyIncompatible() {
 				return RuntimeValue{}, TypeAnalysis{}, sourceDiagnostic(declaration.SourcePath, parameter.Default.ExprSpan(), fmt.Errorf("default for parameter %q does not match its declared type", parameter.Name))
 			}
-			typed, supported, err := typedExpressionFromKnownAnalysisWithStaticTypes(parameter.Default, state, analysis, true, defaultBindings)
+			defaultID, supported, err := lowerExprToUnit(unit, parameter.Default, state, analysis, true, defaultBindings)
 			if err != nil {
 				return RuntimeValue{}, TypeAnalysis{}, err
 			}
 			if !supported {
 				return RuntimeValue{}, TypeAnalysis{}, sourceDiagnostic(declaration.SourcePath, parameter.Default.ExprSpan(), fmt.Errorf("expression type %T is not supported by the typed evaluator", parameter.Default))
 			}
-			defaults[index] = newTypedExpressionRef(typed)
+			defaults[index] = typedExpressionRef{Unit: unit, ID: defaultID}
 		}
 		bindings[parameter.Name] = TypeAnalysis{Type: parameterType}
 		defaultBindings[parameter.Name] = TypeAnalysis{Type: parameterType}
@@ -354,7 +362,7 @@ func compileFunctionDeclaration(declaration *FunctionDeclaration, state *Evaluat
 		if !known {
 			return RuntimeValue{}, TypeAnalysis{}, sourceDiagnostic(declaration.SourcePath, local.Expression.ExprSpan(), fmt.Errorf("cannot infer local variable %q", local.Name))
 		}
-		typed, supported, err := typedExpressionFromKnownAnalysisWithStaticTypes(local.Expression, state, analysis, true, bindings)
+		localID, supported, err := lowerExprToUnit(unit, local.Expression, state, analysis, true, bindings)
 		if err != nil {
 			return RuntimeValue{}, TypeAnalysis{}, err
 		}
@@ -368,7 +376,7 @@ func compileFunctionDeclaration(declaration *FunctionDeclaration, state *Evaluat
 			analysis = preserveBundleProvenance(analysis, *annotation, state.Types)
 		}
 		bindings[local.Name] = analysis
-		locals = append(locals, typedLocalBinding{Name: local.Name, Expression: newTypedExpressionRef(typed), Annotation: annotation, Span: local.Span})
+		locals = append(locals, typedLocalBinding{Name: local.Name, Expression: typedExpressionRef{Unit: unit, ID: localID}, Annotation: annotation, Span: local.Span})
 	}
 	bodyType := *signature.Type.ReturnType
 	bodyType.Span = SourceSpan{}
@@ -379,7 +387,7 @@ func compileFunctionDeclaration(declaration *FunctionDeclaration, state *Evaluat
 	if err := builtinKubernetesStaticExpressionDiagnostic(definition.Expression, bodyContext); err != nil {
 		return RuntimeValue{}, TypeAnalysis{}, err
 	}
-	body, supported := typeExpression(definition.Expression, bodyType, bodyContext)
+	bodyID, supported := typeExpressionToUnit(unit, definition.Expression, bodyType, bodyContext)
 	if !supported {
 		return RuntimeValue{}, TypeAnalysis{}, sourceDiagnostic(declaration.SourcePath, functionBodySpan(definition), fmt.Errorf("expression type %T is not supported by the typed evaluator", definition.Expression))
 	}
@@ -389,7 +397,7 @@ func compileFunctionDeclaration(declaration *FunctionDeclaration, state *Evaluat
 	}
 	lambda := RuntimeValue{
 		Value:  runtimeValueData{Kind: Lambda, Span: functionBodySpan(definition), SourcePath: declaration.SourcePath},
-		Lambda: &typedLambda{Parameters: parameterNames, ParameterSpans: parameterSpans, Defaults: defaults, Locals: locals, Body: newTypedExpressionRef(body), Scope: maps.Clone(state.Environment), ScopeSpan: functionBodySpan(definition), Typing: lambdaTyping, ModuleContext: state.Module},
+		Lambda: &typedLambda{Parameters: parameterNames, ParameterSpans: parameterSpans, Defaults: defaults, Locals: locals, Body: typedExpressionRef{Unit: unit, ID: bodyID}, Scope: maps.Clone(state.Environment), ScopeSpan: functionBodySpan(definition), Typing: lambdaTyping, ModuleContext: state.Module},
 	}
 	lambda.Lambda.Scope[declaration.Name] = state.Environment[declaration.Name]
 

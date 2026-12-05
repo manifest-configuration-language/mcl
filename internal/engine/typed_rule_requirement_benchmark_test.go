@@ -3,13 +3,14 @@ package engine
 import "testing"
 
 func benchmarkTypedRule() RuntimeValue {
-	expression := typedExpression{kind: typedExpressionBool, bool: true}
+	unit := &typedUnit{}
+	id := unit.addNode(typedNode{kind: typedExpressionBool, bool: true})
 	for range 64 {
-		previous := expression
-		expression = typedExpression{
+		rightID := unit.addNode(typedNode{kind: typedExpressionBool, bool: true})
+		id = unit.addNode(typedNode{
 			kind: typedExpressionBinary, operator: typedOperatorAnd,
-			left: &previous, right: &typedExpression{kind: typedExpressionBool, bool: true},
-		}
+			left: childRef(id), right: childRef(rightID),
+		})
 	}
 
 	return RuntimeValue{
@@ -17,7 +18,7 @@ func benchmarkTypedRule() RuntimeValue {
 		Rule: &RuntimeRule{
 			Name: "benchmark",
 			Requirements: []typedRuleRequirement{{
-				Expression: newTypedExpressionRef(expression), Source: "expression", SourcePath: "benchmark.mcl", Line: 1,
+				Expression: typedExpressionRef{Unit: unit, ID: id}, Source: "expression", SourcePath: "benchmark.mcl", Line: 1,
 			}},
 		},
 	}

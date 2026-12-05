@@ -3,10 +3,12 @@ package engine
 import "testing"
 
 func TestCloneRuleSharesRequirementArena(t *testing.T) {
-	unit, id := newTypedUnit(typedExpression{
-		kind:  typedExpressionBinary,
-		left:  &typedExpression{kind: typedExpressionString, text: "value"},
-		right: &typedExpression{kind: typedExpressionString, text: "expected"},
+	unit := &typedUnit{}
+	leftID := unit.addNode(typedNode{kind: typedExpressionString, text: "value"})
+	rightID := unit.addNode(typedNode{kind: typedExpressionString, text: "expected"})
+	id := unit.addNode(typedNode{
+		kind: typedExpressionBinary,
+		left: childRef(leftID), right: childRef(rightID),
 	})
 	rule := RuntimeValue{
 		Value: runtimeValueData{Kind: Rule},

@@ -31,15 +31,19 @@ func TestTypedBuiltinCallUsesBuiltinIDOutsideSchemaPath(t *testing.T) {
 	if !exists {
 		t.Fatalf("builtin %q is missing from the registry", fnLen)
 	}
-	typed, ok := typeBuiltinCallExpression(call, inferred, item, typedEvaluationContext{})
+	unit := &typedUnit{}
+	typedNodeVal, ok := typeBuiltinCallExpression(unit, call, inferred, item, typedEvaluationContext{})
 	if !ok {
 		t.Fatal("typeBuiltinCallExpression() rejected a valid builtin call")
 	}
-	if typed.builtinID != builtinID(fnLen) {
-		t.Fatalf("typed builtin ID = %q, want %q", typed.builtinID, fnLen)
+	typedID := unit.addNode(typedNodeVal)
+	typed := typedExpressionRef{Unit: unit, ID: typedID}
+	if typedNodeVal.builtinID != builtinID(fnLen) {
+		t.Fatalf("typed builtin ID = %q, want %q", typedNodeVal.builtinID, fnLen)
 	}
-	if typed.callee == nil || typed.callee.resolvedType.SchemaPath != "" {
-		t.Fatalf("builtin callee type = %#v, want no schema path", typed.callee)
+	calleeNode, calleeOK := unit.node(typedNodeVal.callee.id)
+	if !typedNodeVal.callee.present || !calleeOK || calleeNode.resolvedType.SchemaPath != "" {
+		t.Fatalf("builtin callee type = %#v, want no schema path", calleeNode)
 	}
 	value, err := evaluateRuntimeExpression(typed, &EvaluationState{})
 	if err != nil {
@@ -545,7 +549,8 @@ func TestTypedEvaluatorPropagatesExpectedTypeThroughNestedListAndNode(t *testing
 				t.Fatalf("expression = %#v, want one-item ListExpr", expression)
 			}
 			list.Items[0] = &NodeExpr{ExprBase: ExprBase{Span: list.Items[0].ExprSpan()}, Body: list.Items[0]}
-			_, supported := typeExpressionWithInferredExpected(expression, listType, typedEvaluationContext{})
+			unit := &typedUnit{}
+			_, supported := typeExpressionWithInferredExpected(unit, expression, listType, typedEvaluationContext{})
 			if supported != test.support {
 				t.Fatalf("typeExpressionWithInferredExpected() supported = %t, want %t", supported, test.support)
 			}
@@ -810,12 +815,18 @@ func TestTypePrimitiveConditionalExpressionWithDifferentScalarBranches(t *testin
 			if !ok {
 				t.Fatal("typeExpression() did not lower a conditional with different primitive scalar branches")
 			}
-			if typed.kind != typedExpressionConditional || typed.thenBranch.kind != typedExpressionInteger || typed.thenBranch.text != "42" || typed.elseBranch.kind != typedExpressionString || typed.elseBranch.text != "worker" {
-				t.Fatalf("typed branches = (%#v, %#v), want integer 42 and string worker", typed.thenBranch, typed.elseBranch)
+			typedNode, ok := typed.node()
+			if !ok {
+				t.Fatal("typeExpression() returned an invalid node reference")
+			}
+			thenNode, thenOK := typed.Unit.node(typedNode.thenBranch.id)
+			elseNode, elseOK := typed.Unit.node(typedNode.elseBranch.id)
+			if typedNode.kind != typedExpressionConditional || !typedNode.thenBranch.present || !thenOK || thenNode.kind != typedExpressionInteger || thenNode.text != "42" || !typedNode.elseBranch.present || !elseOK || elseNode.kind != typedExpressionString || elseNode.text != "worker" {
+				t.Fatalf("typed branches = (%#v, %#v), want integer 42 and string worker", thenNode, elseNode)
 			}
 			conditional := expression.(*ConditionalExpr)
-			if typed.span != expression.ExprSpan() || typed.thenBranch.span != conditional.Then.ExprSpan() || typed.elseBranch.span != conditional.Else.ExprSpan() {
-				t.Fatalf("typed spans = (%v, %v, %v), want source expression and branch spans", typed.span, typed.thenBranch.span, typed.elseBranch.span)
+			if typedNode.span != expression.ExprSpan() || thenNode.span != conditional.Then.ExprSpan() || elseNode.span != conditional.Else.ExprSpan() {
+				t.Fatalf("typed spans = (%v, %v, %v), want source expression and branch spans", typedNode.span, thenNode.span, elseNode.span)
 			}
 
 			gotRuntime, err := evaluateRuntimeExpression(typed, &EvaluationState{SourcePath: declaration.SourcePath})

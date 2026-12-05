@@ -552,7 +552,7 @@ func evaluateModuleASTRuntime(module ModuleAST, state *EvaluationState, entry bo
 					return nil, nil, sourceDiagnostic(requirement.SourcePath, requirement.Span, fmt.Errorf("line %d: rule %q require %q uses an unsupported expression", requirement.Line, declaration.Name, requirement.Source))
 				}
 				rule.Requirements = append(rule.Requirements, typedRuleRequirement{
-					Expression: newTypedExpressionRef(expression), Source: requirement.Source, Message: requirement.Message, SourcePath: requirement.SourcePath,
+					Expression: expression, Source: requirement.Source, Message: requirement.Message, SourcePath: requirement.SourcePath,
 					Line: requirement.Line, Span: requirement.Span,
 				})
 			}

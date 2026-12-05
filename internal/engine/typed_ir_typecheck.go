@@ -11,36 +11,49 @@ import (
 	semtypes "github.com/manifest-configuration-language/mcl/internal/types"
 )
 
-func typedExpressionFromExpr(expression Expr, state *EvaluationState) (typedExpression, bool, error) {
+func typedExpressionFromExpr(expression Expr, state *EvaluationState) (typedExpressionRef, bool, error) {
 	if state == nil {
-		return typedExpression{}, false, errors.New("evaluation state is nil")
+		return typedExpressionRef{}, false, errors.New("evaluation state is nil")
 	}
 	context := typedEvaluationContextFromState(state)
 	analysis, known, err := context.inferAnalysis(expression)
 	if err != nil {
-		return typedExpression{}, false, err
+		return typedExpressionRef{}, false, err
 	}
 
 	return typedExpressionFromAnalysis(expression, analysis, known, context)
 }
 
-func typedExpressionFromKnownAnalysis(expression Expr, state *EvaluationState, analysis TypeAnalysis, known bool) (typedExpression, bool, error) {
+func typedExpressionFromKnownAnalysis(expression Expr, state *EvaluationState, analysis TypeAnalysis, known bool) (typedExpressionRef, bool, error) {
 	if state == nil {
-		return typedExpression{}, false, errors.New("evaluation state is nil")
+		return typedExpressionRef{}, false, errors.New("evaluation state is nil")
 	}
 
 	return typedExpressionFromKnownAnalysisWithStaticTypes(expression, state, analysis, known, state.StaticTypes)
 }
 
-func typedExpressionFromKnownAnalysisWithStaticTypes(expression Expr, state *EvaluationState, analysis TypeAnalysis, known bool, staticTypes map[string]TypeAnalysis) (typedExpression, bool, error) {
+func typedExpressionFromKnownAnalysisWithStaticTypes(expression Expr, state *EvaluationState, analysis TypeAnalysis, known bool, staticTypes map[string]TypeAnalysis) (typedExpressionRef, bool, error) {
 	if state == nil {
-		return typedExpression{}, false, errors.New("evaluation state is nil")
+		return typedExpressionRef{}, false, errors.New("evaluation state is nil")
+	}
+	unit := newTypedUnitWithCapacity(countLoweredExprNodes(expression))
+	id, supported, err := lowerExprToUnit(unit, expression, state, analysis, known, staticTypes)
+	if err != nil || !supported {
+		return typedExpressionRef{}, supported, err
+	}
+
+	return typedExpressionRef{Unit: unit, ID: id}, true, nil
+}
+
+func lowerExprToUnit(unit *typedUnit, expression Expr, state *EvaluationState, analysis TypeAnalysis, known bool, staticTypes map[string]TypeAnalysis) (ExprID, bool, error) {
+	if state == nil {
+		return 0, false, errors.New("evaluation state is nil")
 	}
 	context := typedEvaluationContextFromState(state)
 	context.staticTypes = staticTypes
 	context.analysis.results[expression] = typedAnalysisResult{analysis: cloneTypeAnalysis(analysis), known: known}
 
-	return typedExpressionFromAnalysis(expression, analysis, known, context)
+	return lowerAnalysisToUnit(unit, expression, analysis, known, context)
 }
 
 func typedEvaluationContextFromState(state *EvaluationState) typedEvaluationContext {
@@ -51,22 +64,32 @@ func typedEvaluationContextFromState(state *EvaluationState) typedEvaluationCont
 	}
 }
 
-func typedExpressionFromAnalysis(expression Expr, analysis TypeAnalysis, known bool, context typedEvaluationContext) (typedExpression, bool, error) {
+func typedExpressionFromAnalysis(expression Expr, analysis TypeAnalysis, known bool, context typedEvaluationContext) (typedExpressionRef, bool, error) {
+	unit := newTypedUnitWithCapacity(countLoweredExprNodes(expression))
+	id, supported, err := lowerAnalysisToUnit(unit, expression, analysis, known, context)
+	if err != nil || !supported {
+		return typedExpressionRef{}, supported, err
+	}
+
+	return typedExpressionRef{Unit: unit, ID: id}, true, nil
+}
+
+func lowerAnalysisToUnit(unit *typedUnit, expression Expr, analysis TypeAnalysis, known bool, context typedEvaluationContext) (ExprID, bool, error) {
 	inferred := analysis.Type
 	if !known {
 		if _, isReference := expression.(*ReferenceExpr); !isReference {
-			return typedExpression{}, false, nil
+			return 0, false, nil
 		}
 		inferred = ResolvedType{Name: typeAny}
 	}
 	if err := builtinKubernetesStaticExpressionDiagnostic(expression, context); err != nil {
-		return typedExpression{}, false, err
+		return 0, false, err
 	}
-	result, supported := typeExpression(expression, inferred, context)
+	id, supported := typeExpressionToUnit(unit, expression, inferred, context)
 	if supported {
-		result.analysisFacts = analysis.Facts
+		facts := analysis.Facts
 		if lambda, ok := expression.(*LambdaExpr); ok {
-			inference := result.analysisFacts.FunctionInference
+			inference := facts.FunctionInference
 			if inference == nil {
 				inference = &FunctionInference{Body: lambda.Body, Bindings: maps.Clone(context.staticTypes)}
 			} else {
@@ -74,167 +97,238 @@ func typedExpressionFromAnalysis(expression Expr, analysis TypeAnalysis, known b
 				clonedInference.Bindings = maps.Clone(inference.Bindings)
 				inference = &clonedInference
 			}
-			if result.operand != nil {
-				typedBody := *result.operand
-				inference.TypedBody = &typedBody
+			if node, ok := unit.nodePtr(id); ok && node.operand.present {
+				inference.TypedBody = typedExpressionRef{Unit: unit, ID: node.operand.id}
 			}
-			result.analysisFacts.FunctionInference = inference
+			facts.FunctionInference = inference
 		}
+		unit.setNodeAnalysisFacts(id, facts)
 	}
 
-	return result, supported, nil
+	return id, supported, nil
 }
 
-func typeExpression(expression Expr, inferred ResolvedType, contexts ...typedEvaluationContext) (typed typedExpression, supported bool) {
-	context := typedContext(contexts)
-	context.analysis = context.analysisCache()
-	defer func() {
-		if supported && typed.resolvedType.Name == "" {
-			typed.resolvedType = inferred
-		}
-		if supported {
-			if analysis, known, err := context.inferAnalysis(expression); err == nil && known {
-				typed.analysisFacts = analysis.Facts
-			}
-		}
-	}()
+func typeExpression(expression Expr, inferred ResolvedType, contexts ...typedEvaluationContext) (typedExpressionRef, bool) {
+	unit := newTypedUnitWithCapacity(countLoweredExprNodes(expression))
+	id, ok := typeExpressionToUnit(unit, expression, inferred, contexts...)
+	if !ok {
+		return typedExpressionRef{}, false
+	}
+
+	return typedExpressionRef{Unit: unit, ID: id}, true
+}
+
+func countLoweredExprNodes(expression Expr) int {
+	if isNilExpr(expression) {
+		return 0
+	}
 	switch node := expression.(type) {
-	case *EmptyListExpr, *ListExpr:
-		return typePrimitiveListExpression(expression, inferred, context)
-	case *EmptyMapExpr, *MapExpr:
-		return typePrimitiveMapExpression(expression, inferred, context)
-	case *IndexExpr:
-		return typeRuntimeIndexAccess(node, inferred, context)
-	case *ConditionalExpr:
-		return typePrimitiveConditionalExpression(node, inferred, context)
-	case *LambdaExpr:
-		return typeLambdaExpression(node, inferred, context)
-	case *CallExpr:
-		return typeCallExpression(node, inferred, context)
-	case *BinaryExpr:
-		return typeBinaryExpression(node, inferred, context)
-	case *OptionalReferenceExpr:
-		if node.Path == "" {
-			return typedExpression{}, false
+	case *NullExpr, *BoolExpr, *IntegerExpr, *DecimalExpr, *StringExpr, *EmptyListExpr, *EmptyMapExpr, *ReferenceExpr, *OptionalReferenceExpr:
+		return 1
+	case *ListExpr:
+		count := 1
+		for _, item := range node.Items {
+			count += countLoweredExprNodes(item)
 		}
 
-		return typedExpression{kind: typedExpressionOptionalReference, span: node.Span, text: node.Path}, true
+		return count
+	case *MapExpr:
+		count := 1
+		for _, entry := range node.Entries {
+			if entry.KeyExpr != nil {
+				count += countLoweredExprNodes(entry.KeyExpr)
+			}
+			count += countLoweredExprNodes(entry.Value)
+		}
+
+		return count
+	case *CallExpr:
+		count := 1 + countLoweredExprNodes(node.Callee)
+		for _, argument := range node.Arguments {
+			count += countLoweredExprNodes(argument)
+		}
+
+		return count
+	case *BinaryExpr:
+		return 1 + countLoweredExprNodes(node.Left) + countLoweredExprNodes(node.Right)
+	case *UnaryExpr:
+		return 1 + countLoweredExprNodes(node.Operand)
+	case *IndexExpr:
+		return 1 + countLoweredExprNodes(node.Base) + countLoweredExprNodes(node.Key)
+	case *LambdaExpr:
+		return 1 + countLoweredExprNodes(node.Body)
+	case *DeferredReferenceExpr:
+		return 1 + countLoweredExprNodes(node.Target) + countLoweredExprNodes(node.Child)
+	case *ConditionalExpr:
+		return 1 + countLoweredExprNodes(node.Condition) + countLoweredExprNodes(node.Then) + countLoweredExprNodes(node.Else)
+	case *ForExpr:
+		return 1 + countLoweredExprNodes(node.Iterable) + countLoweredExprNodes(node.Body)
+	case *NodeExpr:
+		return 1 + countLoweredExprNodes(node.Body)
+	case *OverlayExpr:
+		return 1 + countLoweredExprNodes(node.Base) + countLoweredExprNodes(node.Patch)
+	case *RemovalExpr:
+		return 1 + countLoweredExprNodes(node.Base)
+	default:
+		return 1
+	}
+}
+
+func typeExpressionToUnit(unit *typedUnit, expression Expr, inferred ResolvedType, contexts ...typedEvaluationContext) (ExprID, bool) {
+	context := typedContext(contexts)
+	context.analysis = context.analysisCache()
+	typed, supported := lowerTypedNode(unit, expression, inferred, context)
+	if !supported {
+		return 0, false
+	}
+	if typed.resolvedType.Name == "" {
+		typed.resolvedType = inferred
+	}
+	if analysis, known, err := context.inferAnalysis(expression); err == nil && known {
+		typed.analysisFacts = analysis.Facts
+	}
+
+	return unit.addNode(typed), true
+}
+
+func lowerTypedNode(unit *typedUnit, expression Expr, inferred ResolvedType, context typedEvaluationContext) (typedNode, bool) {
+	switch node := expression.(type) {
+	case *EmptyListExpr, *ListExpr:
+		return typePrimitiveListExpression(unit, expression, inferred, context)
+	case *EmptyMapExpr, *MapExpr:
+		return typePrimitiveMapExpression(unit, expression, inferred, context)
+	case *IndexExpr:
+		return typeRuntimeIndexAccess(unit, node, inferred, context)
+	case *ConditionalExpr:
+		return typePrimitiveConditionalExpression(unit, node, inferred, context)
+	case *LambdaExpr:
+		return typeLambdaExpression(unit, node, inferred, context)
+	case *CallExpr:
+		return typeCallExpression(unit, node, inferred, context)
+	case *BinaryExpr:
+		return typeBinaryExpression(unit, node, inferred, context)
+	case *OptionalReferenceExpr:
+		if node.Path == "" {
+			return typedNode{}, false
+		}
+
+		return typedNode{kind: typedExpressionOptionalReference, span: node.Span, text: node.Path}, true
 	case *DeferredReferenceExpr:
 		if node.Target == nil {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
-		arguments := make([]typedExpression, 0, 2)
+		arguments := make([]ExprID, 0, 2)
 		for _, argument := range []Expr{node.Target, node.Child} {
 			if isNilExpr(argument) {
 				continue
 			}
 			argumentType, known, err := context.inferType(argument)
 			if err != nil || !known || argumentType.Name != typeNode {
-				return typedExpression{}, false
+				return typedNode{}, false
 			}
-			child, ok := typeExpression(argument, argumentType, context)
+			childID, ok := typeExpressionToUnit(unit, argument, argumentType, context)
 			if !ok {
-				return typedExpression{}, false
+				return typedNode{}, false
 			}
-			arguments = append(arguments, child)
+			arguments = append(arguments, childID)
 		}
 
-		return typedExpression{kind: typedExpressionDeferredReference, span: node.Span, paths: slices.Clone(node.Path), args: arguments}, true
+		return typedNode{kind: typedExpressionDeferredReference, span: node.Span, paths: slices.Clone(node.Path), args: arguments}, true
 	case *NodeExpr:
 		expectedNode, expectedNodeKnown := resolveStaticAlias(inferred, context.types, make(map[string]bool))
 		if expectedNodeKnown && expectedNode.Name == typeNode && len(expectedNode.Arguments) == 1 {
-			body, ok := typeExpressionWithInferredExpected(node.Body, expectedNode.Arguments[0], context)
+			bodyID, ok := typeExpressionWithInferredExpected(unit, node.Body, expectedNode.Arguments[0], context)
 			if !ok {
-				return typedExpression{}, false
+				return typedNode{}, false
 			}
 
-			return typedExpression{kind: typedExpressionNode, span: node.Span, operand: &body}, true
+			return typedNode{kind: typedExpressionNode, span: node.Span, operand: childRef(bodyID)}, true
 		}
 		bodyType, known, err := context.inferType(node.Body)
 		if err != nil || !known {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
-		body, ok := typeExpression(node.Body, bodyType, context)
+		bodyID, ok := typeExpressionToUnit(unit, node.Body, bodyType, context)
 		if !ok {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 
-		return typedExpression{kind: typedExpressionNode, span: node.Span, operand: &body}, true
+		return typedNode{kind: typedExpressionNode, span: node.Span, operand: childRef(bodyID)}, true
 	case *ForExpr:
-		return typeForExpression(node, inferred, context)
+		return typeForExpression(unit, node, inferred, context)
 	case *OverlayExpr:
-		return typeOverlayExpression(node, context)
+		return typeOverlayExpression(unit, node, context)
 	case *RemovalExpr:
-		return typeRemovalExpression(node, context)
+		return typeRemovalExpression(unit, node, context)
 	case *ReferenceExpr:
 		if node.Name == "" {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 		if strings.Contains(node.Name, ".") {
 			_, hasNull := removeNullStaticType(inferred)
 			if hasNull {
 				root, path, _ := strings.Cut(node.Name, ".")
 
-				return typedExpression{kind: typedExpressionOptionalReference, span: node.Span, text: root + "?." + path}, true
+				return typedNode{kind: typedExpressionOptionalReference, span: node.Span, text: root + "?." + path}, true
 			}
 		}
 
-		return typedExpression{kind: typedExpressionReference, span: node.Span, text: node.Name}, true
+		return typedNode{kind: typedExpressionReference, span: node.Span, text: node.Name}, true
 	}
 	inferredType, ok := typedScalarTypeFromTypeExpr(inferred)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
-	typed = typedExpression{span: expression.ExprSpan(), scalarType: inferredType}
+	typed := typedNode{span: expression.ExprSpan()}
 	switch node := expression.(type) {
 	case *NullExpr:
 		if inferredType.kind != typedScalarNull {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 		typed.kind = typedExpressionNull
 	case *BoolExpr:
 		if inferredType.kind != typedScalarBool {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 		typed.kind = typedExpressionBool
 		typed.bool = node.Value
 	case *IntegerExpr:
 		if inferredType.kind != typedScalarInt {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 		typed.kind = typedExpressionInteger
 		typed.text = node.Value
 	case *DecimalExpr:
 		if inferredType.kind != typedScalarDecimal {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 		typed.kind = typedExpressionDecimal
 		typed.text = node.Value
 	case *StringExpr:
 		if inferredType.kind != typedScalarString || inferred.StringLiteralKnown && inferred.StringLiteral != node.Value {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 		typed.kind = typedExpressionString
 		typed.text = node.Value
 	case *UnaryExpr:
 		if inferredType.kind != typedScalarBool || node.Operator != operatorNot {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 		operandType, known, err := context.inferType(node.Operand)
 		if err != nil || !known {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 		if !staticTypeCompatibility(operandType, ResolvedType{Name: typeBool}, context.types).isAssignable() {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
-		operand, ok := typeExpression(node.Operand, operandType, context)
+		operandID, ok := typeExpressionToUnit(unit, node.Operand, operandType, context)
 		if !ok {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 		typed.kind = typedExpressionNot
-		typed.operand = &operand
+		typed.operand = childRef(operandID)
 	default:
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 
 	return typed, true
@@ -406,21 +500,21 @@ func builtinKubernetesStaticSchemaDiagnostic(context typedEvaluationContext, api
 	return SourceDiagnosticError{Path: context.sourcePath, Code: "MCL-K8S", Message: message, Span: span, Cause: errors.New(detail)}
 }
 
-func typeBinaryExpression(node *BinaryExpr, inferred ResolvedType, context typedEvaluationContext) (typedExpression, bool) {
+func typeBinaryExpression(unit *typedUnit, node *BinaryExpr, inferred ResolvedType, context typedEvaluationContext) (typedNode, bool) {
 	operator, ok := typedOperatorFromToken(node.Operator)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	leftType, leftKnown, err := context.inferType(node.Left)
 	if err != nil || !leftKnown {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	rightType, rightKnown, err := context.inferType(node.Right)
 	if err != nil {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	if !rightKnown && operator != typedOperatorCoalesce {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	if operator == typedOperatorCoalesce {
 		leftWithoutNull, hasNull, _ := removeNullFromResolvedType(leftType, context.types)
@@ -450,30 +544,33 @@ func typeBinaryExpression(node *BinaryExpr, inferred ResolvedType, context typed
 		types:       context.types,
 	})
 	if err != nil || !checked.known {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	if staticTypeCompatibility(checked.resultType, inferred, context.types).isDefinitelyIncompatible() {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	if !rightKnown {
 		rightType = ResolvedType{Name: typeAny}
 	}
-	left, leftOK := typeExpression(node.Left, leftType, context)
-	right, rightOK := typeExpression(node.Right, rightType, context)
-	if !leftOK || !rightOK {
-		return typedExpression{}, false
+	leftID, leftOK := typeExpressionToUnit(unit, node.Left, leftType, context)
+	if !leftOK {
+		return typedNode{}, false
+	}
+	rightID, rightOK := typeExpressionToUnit(unit, node.Right, rightType, context)
+	if !rightOK {
+		return typedNode{}, false
 	}
 
-	return typedExpression{
+	return typedNode{
 		kind: typedExpressionBinary, span: node.Span, operator: operator,
-		sameBinaryOperand: sameOperand, left: &left, right: &right,
+		sameBinaryOperand: sameOperand, left: childRef(leftID), right: childRef(rightID),
 	}, true
 }
 
-func typeLambdaExpression(expression Expr, inferred ResolvedType, context typedEvaluationContext) (typedExpression, bool) {
+func typeLambdaExpression(unit *typedUnit, expression Expr, inferred ResolvedType, context typedEvaluationContext) (typedNode, bool) {
 	node, ok := expression.(*LambdaExpr)
 	if !ok || node.Body == nil || inferred.Name != typeFunction || len(node.Parameters) != len(inferred.Parameters) {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	bindings := maps.Clone(context.staticTypes)
 	if bindings == nil {
@@ -492,42 +589,44 @@ func typeLambdaExpression(expression Expr, inferred ResolvedType, context typedE
 	scopedContext.staticTypes = bindings
 	scopedContext.analysis = newTypedAnalysisCache()
 	bodyType, known, err := scopedContext.inferType(node.Body)
-	var body typedExpression
+	var bodyID ExprID
 	if err != nil || !known {
 		if !containsLambdaTypeVariable(node.Body, bindings) {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 		var ok bool
-		body, bodyType, ok = typeGenericLambdaBody(node.Body, scopedContext)
+		bodyID, bodyType, ok = typeGenericLambdaBodyToUnit(unit, node.Body, scopedContext)
 		if !ok {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 	} else {
+		savedLen := len(unit.nodes)
 		var ok bool
-		body, ok = typeExpression(node.Body, bodyType, scopedContext)
+		bodyID, ok = typeExpressionToUnit(unit, node.Body, bodyType, scopedContext)
 		if !ok && containsLambdaTypeVariable(node.Body, bindings) {
-			body, bodyType, ok = typeGenericLambdaBody(node.Body, scopedContext)
+			unit.nodes = unit.nodes[:savedLen]
+			bodyID, bodyType, ok = typeGenericLambdaBodyToUnit(unit, node.Body, scopedContext)
 		}
 		if !ok {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 	}
 	returnType := bodyType
 	if inferred.ReturnType != nil && !containsLambdaTypeVariableType(bodyType) {
 		if staticTypeCompatibility(bodyType, *inferred.ReturnType, context.types).isDefinitelyIncompatible() {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 		returnType = *inferred.ReturnType
 	}
 	resolvedFunctionType := inferred
 	resolvedFunctionType.ReturnType = new(returnType)
 
-	return typedExpression{
+	return typedNode{
 		kind: typedExpressionLambda, span: expression.ExprSpan(), resolvedType: resolvedFunctionType, parameters: slices.Clone(node.Parameters),
-		paramSpans: slices.Clone(node.ParameterSpans), operand: &body,
+		paramSpans: slices.Clone(node.ParameterSpans), operand: childRef(bodyID),
 		lambdaTyping: &LambdaTyping{
 			ParameterTypes: parameterTypes, ReturnType: new(returnType), TypeScope: maps.Clone(context.staticTypes),
-			Types: maps.Clone(context.types), InferenceBody: &body,
+			Types: maps.Clone(context.types), InferenceBody: typedExpressionRef{Unit: unit, ID: bodyID},
 		},
 	}, true
 }
@@ -552,31 +651,31 @@ func containsLambdaTypeVariable(expression Expr, bindings map[string]TypeAnalysi
 	return false
 }
 
-func typeGenericLambdaBody(expression Expr, context typedEvaluationContext) (typedExpression, ResolvedType, bool) {
+func typeGenericLambdaBodyToUnit(unit *typedUnit, expression Expr, context typedEvaluationContext) (ExprID, ResolvedType, bool) {
 	inferred, known, err := context.inferType(expression)
 	if err == nil && known && !containsLambdaTypeVariable(expression, context.staticTypes) {
-		typed, ok := typeExpression(expression, inferred, context)
+		id, ok := typeExpressionToUnit(unit, expression, inferred, context)
 
-		return typed, inferred, ok
+		return id, inferred, ok
 	}
 	switch node := expression.(type) {
 	case *ListExpr:
-		items := make([]typedExpression, 0, len(node.Items))
+		items := make([]typedNodeItem, 0, len(node.Items))
 		var elem ResolvedType
 		for index, item := range node.Items {
-			typedItem, itemType, ok := typeGenericLambdaBody(item, context)
+			itemID, itemType, ok := typeGenericLambdaBodyToUnit(unit, item, context)
 			if !ok {
-				return typedExpression{}, ResolvedType{}, false
+				return 0, ResolvedType{}, false
 			}
-			if index < len(node.Spreads) && node.Spreads[index] {
+			spread := index < len(node.Spreads) && node.Spreads[index]
+			if spread {
 				element, isList := staticListElement(itemType, context.types)
 				if !isList {
-					return typedExpression{}, ResolvedType{}, false
+					return 0, ResolvedType{}, false
 				}
-				typedItem.spread = true
 				itemType = element
 			}
-			items = append(items, typedItem)
+			items = append(items, typedNodeItem{id: itemID, spread: spread})
 			elem = joinStaticTypes(elem, itemType)
 		}
 		if len(items) == 0 {
@@ -584,49 +683,52 @@ func typeGenericLambdaBody(expression Expr, context typedEvaluationContext) (typ
 		}
 		typ := ResolvedType{Name: typeList, Element: &elem}
 
-		return typedExpression{kind: typedExpressionList, span: node.Span, resolvedType: typ, items: items}, typ, true
+		return unit.addNode(typedNode{kind: typedExpressionList, span: node.Span, resolvedType: typ, items: items}), typ, true
 	case *EmptyListExpr:
 		elem := ResolvedType{Name: typeAny}
 		typ := ResolvedType{Name: typeList, Element: &elem}
 
-		return typedExpression{kind: typedExpressionList, span: node.Span, resolvedType: typ}, typ, true
+		return unit.addNode(typedNode{kind: typedExpressionList, span: node.Span, resolvedType: typ}), typ, true
 	case *MapExpr:
-		entries := make([]typedMapEntry, 0, len(node.Entries))
+		entries := make([]typedNodeMapEntry, 0, len(node.Entries))
 		fields := make([]TypeField, 0, len(node.Entries))
 		for _, entry := range node.Entries {
 			if entry.KeyExpr != nil {
-				return typedExpression{}, ResolvedType{}, false
+				return 0, ResolvedType{}, false
 			}
-			value, valueType, ok := typeGenericLambdaBody(entry.Value, context)
+			valueID, valueType, ok := typeGenericLambdaBodyToUnit(unit, entry.Value, context)
 			if !ok {
-				return typedExpression{}, ResolvedType{}, false
+				return 0, ResolvedType{}, false
 			}
-			entries = append(entries, typedMapEntry{key: entry.Key, keySpan: entry.KeySpan, value: value})
+			entries = append(entries, typedNodeMapEntry{key: entry.Key, keySpan: entry.KeySpan, value: valueID})
 			fields = append(fields, TypeField{Name: entry.Key, NameSpan: entry.KeySpan, Type: valueType})
 		}
 		typ := ResolvedType{Fields: fields}
 
-		return typedExpression{kind: typedExpressionMap, span: node.Span, resolvedType: typ, entries: entries}, typ, true
+		return unit.addNode(typedNode{kind: typedExpressionMap, span: node.Span, resolvedType: typ, entries: entries}), typ, true
 	case *UnaryExpr:
 		if node.Operator != operatorNot {
-			return typedExpression{}, ResolvedType{}, false
+			return 0, ResolvedType{}, false
 		}
-		operand, _, ok := typeGenericLambdaBody(node.Operand, context)
+		operandID, _, ok := typeGenericLambdaBodyToUnit(unit, node.Operand, context)
 		if !ok || !containsLambdaTypeVariable(node.Operand, context.staticTypes) {
-			return typedExpression{}, ResolvedType{}, false
+			return 0, ResolvedType{}, false
 		}
 		typ := ResolvedType{Name: typeBool}
 
-		return typedExpression{kind: typedExpressionNot, span: node.Span, resolvedType: typ, operand: &operand}, typ, true
+		return unit.addNode(typedNode{kind: typedExpressionNot, span: node.Span, resolvedType: typ, operand: childRef(operandID)}), typ, true
 	case *BinaryExpr:
 		operator, ok := typedOperatorFromToken(node.Operator)
 		if !ok {
-			return typedExpression{}, ResolvedType{}, false
+			return 0, ResolvedType{}, false
 		}
-		left, leftType, leftOK := typeGenericLambdaBody(node.Left, context)
-		right, rightType, rightOK := typeGenericLambdaBody(node.Right, context)
-		if !leftOK || !rightOK || !containsLambdaTypeVariable(expression, context.staticTypes) {
-			return typedExpression{}, ResolvedType{}, false
+		leftID, leftType, leftOK := typeGenericLambdaBodyToUnit(unit, node.Left, context)
+		if !leftOK {
+			return 0, ResolvedType{}, false
+		}
+		rightID, rightType, rightOK := typeGenericLambdaBodyToUnit(unit, node.Right, context)
+		if !rightOK || !containsLambdaTypeVariable(expression, context.staticTypes) {
+			return 0, ResolvedType{}, false
 		}
 		typ := ResolvedType{Name: typeAny}
 		if isBooleanResultOperator(operator) {
@@ -639,61 +741,74 @@ func typeGenericLambdaBody(expression Expr, context typedEvaluationContext) (typ
 			typ = rightType
 		}
 
-		return typedExpression{
+		return unit.addNode(typedNode{
 			kind: typedExpressionBinary, span: node.Span, resolvedType: typ, operator: operator,
-			sameBinaryOperand: sameStaticBinaryReference(node.Left, node.Right, context.staticTypes), left: &left, right: &right,
-		}, typ, true
+			sameBinaryOperand: sameStaticBinaryReference(node.Left, node.Right, context.staticTypes),
+			left:              childRef(leftID), right: childRef(rightID),
+		}), typ, true
 	case *ConditionalExpr:
-		condition, _, conditionOK := typeGenericLambdaBody(node.Condition, context)
-		thenBranch, thenType, thenOK := typeGenericLambdaBody(node.Then, context)
-		elseBranch, elseType, elseOK := typeGenericLambdaBody(node.Else, context)
-		if !conditionOK || !thenOK || !elseOK || !containsLambdaTypeVariable(expression, context.staticTypes) {
-			return typedExpression{}, ResolvedType{}, false
+		conditionID, _, conditionOK := typeGenericLambdaBodyToUnit(unit, node.Condition, context)
+		if !conditionOK {
+			return 0, ResolvedType{}, false
+		}
+		thenID, thenType, thenOK := typeGenericLambdaBodyToUnit(unit, node.Then, context)
+		if !thenOK {
+			return 0, ResolvedType{}, false
+		}
+		elseID, elseType, elseOK := typeGenericLambdaBodyToUnit(unit, node.Else, context)
+		if !elseOK || !containsLambdaTypeVariable(expression, context.staticTypes) {
+			return 0, ResolvedType{}, false
 		}
 		typ := joinStaticTypes(thenType, elseType)
 
-		return typedExpression{kind: typedExpressionConditional, span: node.Span, resolvedType: typ, condition: &condition, thenBranch: &thenBranch, elseBranch: &elseBranch}, typ, true
+		return unit.addNode(typedNode{
+			kind: typedExpressionConditional, span: node.Span, resolvedType: typ,
+			condition: childRef(conditionID), thenBranch: childRef(thenID), elseBranch: childRef(elseID),
+		}), typ, true
 	case *IndexExpr:
-		base, _, baseOK := typeGenericLambdaBody(node.Base, context)
-		key, _, keyOK := typeGenericLambdaBody(node.Key, context)
-		if !baseOK || !keyOK || !containsLambdaTypeVariable(expression, context.staticTypes) {
-			return typedExpression{}, ResolvedType{}, false
+		baseID, _, baseOK := typeGenericLambdaBodyToUnit(unit, node.Base, context)
+		if !baseOK {
+			return 0, ResolvedType{}, false
+		}
+		keyID, _, keyOK := typeGenericLambdaBodyToUnit(unit, node.Key, context)
+		if !keyOK || !containsLambdaTypeVariable(expression, context.staticTypes) {
+			return 0, ResolvedType{}, false
 		}
 		typ := ResolvedType{Name: typeAny}
 
-		return typedExpression{kind: typedExpressionIndexAccess, span: node.Span, resolvedType: typ, left: &base, right: &key}, typ, true
+		return unit.addNode(typedNode{kind: typedExpressionIndexAccess, span: node.Span, resolvedType: typ, left: childRef(baseID), right: childRef(keyID)}), typ, true
 	case *ReferenceExpr:
 		root, _, _ := strings.Cut(node.Name, ".")
 		variable := context.staticTypes[root].Type
 		if node.Name == "" || !isLambdaTypeVariable(variable) {
-			return typedExpression{}, ResolvedType{}, false
+			return 0, ResolvedType{}, false
 		}
 
-		return typedExpression{kind: typedExpressionReference, span: node.Span, resolvedType: variable, text: node.Name, genericVariable: variable.Name}, variable, true
+		return unit.addNode(typedNode{kind: typedExpressionReference, span: node.Span, resolvedType: variable, text: node.Name, genericVariable: variable.Name}), variable, true
 	default:
-		return typedExpression{}, ResolvedType{}, false
+		return 0, ResolvedType{}, false
 	}
 }
 
-func typeCallExpression(expression Expr, inferred ResolvedType, context typedEvaluationContext) (typedExpression, bool) {
+func typeCallExpression(unit *typedUnit, expression Expr, inferred ResolvedType, context typedEvaluationContext) (typedNode, bool) {
 	node, ok := expression.(*CallExpr)
 	if !ok || node.Callee == nil || len(node.Arguments) == 0 && node.ArgumentNames != nil || len(node.ArgumentNames) != 0 && len(node.ArgumentNames) != len(node.Arguments) {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	if reference, isReference := node.Callee.(*ReferenceExpr); isReference {
 		if function, found := staticFunctionName(reference.Name, context.staticTypes, context.types); found {
 			if item, builtinFunction := builtinByName(function); builtinFunction {
-				return typeBuiltinCallExpression(expression, inferred, item, context)
+				return typeBuiltinCallExpression(unit, expression, inferred, item, context)
 			}
 		}
 	}
 	calleeType, known, err := context.inferType(node.Callee)
 	if err != nil || !known {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	calleeType, known = resolveStaticAlias(calleeType, context.types, make(map[string]bool))
 	if !known {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	calleeOptions := calleeType.Options
 	if len(calleeOptions) == 0 {
@@ -704,7 +819,7 @@ func typeCallExpression(expression Expr, inferred ResolvedType, context typedEva
 	for index, option := range calleeOptions {
 		option, optionKnown := resolveStaticAlias(option, context.types, make(map[string]bool))
 		if !optionKnown || option.Name != typeFunction {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 		resolvedOptions[index] = option
 		if index == 0 {
@@ -712,9 +827,9 @@ func typeCallExpression(expression Expr, inferred ResolvedType, context typedEva
 		}
 	}
 	resolvedCalleeType := calleeType
-	callee, ok := typeExpression(node.Callee, resolvedCalleeType, context)
+	calleeID, ok := typeExpressionToUnit(unit, node.Callee, resolvedCalleeType, context)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	names := slices.Clone(node.ArgumentNames)
 	if len(names) == 0 {
@@ -724,10 +839,10 @@ func typeCallExpression(expression Expr, inferred ResolvedType, context typedEva
 	for optionIndex, option := range resolvedOptions {
 		argumentParameters[optionIndex], ok = functionArgumentParameterIndices(option.Parameters, len(node.Arguments), names)
 		if !ok {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 	}
-	arguments := make([]typedExpression, len(node.Arguments))
+	arguments := make([]ExprID, len(node.Arguments))
 	typeSubstitutions := make([]map[string]ResolvedType, len(resolvedOptions))
 	for index := range typeSubstitutions {
 		typeSubstitutions[index] = make(map[string]ResolvedType)
@@ -735,7 +850,7 @@ func typeCallExpression(expression Expr, inferred ResolvedType, context typedEva
 	for index, argument := range node.Arguments {
 		argumentType, argumentKnown, argumentErr := context.inferType(argument)
 		if argumentErr != nil {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 		if !argumentKnown || func() bool {
 			_, ok := argument.(*LambdaExpr)
@@ -747,27 +862,27 @@ func typeCallExpression(expression Expr, inferred ResolvedType, context typedEva
 			for optionIndex, option := range resolvedOptions[1:] {
 				parameterIndex := argumentParameters[optionIndex+1][index]
 				if !semtypes.Equal(firstParameter, option.Parameters[parameterIndex].Type) {
-					return typedExpression{}, false
+					return typedNode{}, false
 				}
 			}
 			argumentType, argumentKnown, argumentErr = inferStaticExprCallArgument(argument, firstParameter, context.staticTypes, context.types)
 			if argumentErr != nil || !argumentKnown {
-				return typedExpression{}, false
+				return typedNode{}, false
 			}
 		}
 		for optionIndex, option := range resolvedOptions {
 			parameterIndex := argumentParameters[optionIndex][index]
 			parameterType := option.Parameters[parameterIndex].Type
 			if staticTypeCompatibility(argumentType, parameterType, context.types).isDefinitelyIncompatible() {
-				return typedExpression{}, false
+				return typedNode{}, false
 			}
 			if isLambdaTypeVariable(parameterType) {
 				typeSubstitutions[optionIndex][parameterType.Name] = argumentType
 			}
 		}
-		arguments[index], ok = typeExpression(argument, argumentType, context)
+		arguments[index], ok = typeExpressionToUnit(unit, argument, argumentType, context)
 		if !ok {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 	}
 	for index, option := range resolvedOptions {
@@ -776,20 +891,20 @@ func typeCallExpression(expression Expr, inferred ResolvedType, context typedEva
 		}
 		returnType := semtypes.Substitute(*option.ReturnType, typeSubstitutions[index])
 		if !staticTypeCompatibility(returnType, inferred, context.types).isAssignable() {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 	}
 
-	return typedExpression{
-		kind: typedExpressionCall, span: expression.ExprSpan(), callee: &callee, args: arguments,
+	return typedNode{
+		kind: typedExpressionCall, span: expression.ExprSpan(), callee: childRef(calleeID), args: arguments,
 		argNames: slices.Clone(node.ArgumentNames),
 	}, true
 }
 
-func typeBuiltinCallExpression(expression Expr, inferred ResolvedType, item builtin, context typedEvaluationContext) (typedExpression, bool) {
+func typeBuiltinCallExpression(unit *typedUnit, expression Expr, inferred ResolvedType, item builtin, context typedEvaluationContext) (typedNode, bool) {
 	node, ok := expression.(*CallExpr)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	names := slices.Clone(node.ArgumentNames)
 	if len(names) == 0 {
@@ -797,28 +912,28 @@ func typeBuiltinCallExpression(expression Expr, inferred ResolvedType, item buil
 	}
 	_, ok = staticExprFunctionCallArguments(builtinParameters(item), node.Arguments, names)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	calleeType := ResolvedType{Name: typeFunction}
-	callee, ok := typeExpression(node.Callee, calleeType, context)
+	calleeID, ok := typeExpressionToUnit(unit, node.Callee, calleeType, context)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
-	arguments := make([]typedExpression, len(node.Arguments))
+	arguments := make([]ExprID, len(node.Arguments))
 	for index, argument := range node.Arguments {
 		argumentType, known, err := context.inferType(argument)
 		if err != nil || !known {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
-		arguments[index], ok = typeExpression(argument, argumentType, context)
+		arguments[index], ok = typeExpressionToUnit(unit, argument, argumentType, context)
 		if !ok {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 	}
 
-	return typedExpression{
+	return typedNode{
 		kind: typedExpressionCall, span: expression.ExprSpan(), resolvedType: inferred, builtinID: builtinID(item.name),
-		callee: &callee, args: arguments, argNames: slices.Clone(node.ArgumentNames),
+		callee: childRef(calleeID), args: arguments, argNames: slices.Clone(node.ArgumentNames),
 	}, true
 }
 
@@ -831,89 +946,89 @@ func builtinParameters(item builtin) []FunctionTypeParameter {
 	return parameters
 }
 
-func typeForExpression(expression Expr, inferred ResolvedType, context typedEvaluationContext) (typedExpression, bool) {
+func typeForExpression(unit *typedUnit, expression Expr, inferred ResolvedType, context typedEvaluationContext) (typedNode, bool) {
 	node, ok := expression.(*ForExpr)
 	if !ok || node.Iterable == nil || node.Body == nil || node.Variable == "" {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	sourceType, known, err := context.inferType(node.Iterable)
 	if err != nil || !known {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	elementType, isList := staticListElement(sourceType, context.types)
 	if !isList || inferred.Name != typeList || inferred.Element == nil {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	bindings := maps.Clone(context.staticTypes)
 	if bindings == nil {
 		bindings = make(map[string]TypeAnalysis)
 	}
 	bindings[node.Variable] = TypeAnalysis{Type: elementType}
-	body, ok := typeExpression(node.Body, *inferred.Element, typedEvaluationContext{
+	bodyID, ok := typeExpressionToUnit(unit, node.Body, *inferred.Element, typedEvaluationContext{
 		runtimeEnv: context.runtimeEnv, staticTypes: bindings, types: context.types,
 		stack: context.stack, budget: context.budget, sourcePath: context.sourcePath, module: context.module,
 	})
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
-	source, ok := typeExpression(node.Iterable, sourceType, context)
+	sourceID, ok := typeExpressionToUnit(unit, node.Iterable, sourceType, context)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 
-	return typedExpression{kind: typedExpressionFor, span: expression.ExprSpan(), left: &source, thenBranch: &body, loopName: node.Variable}, true
+	return typedNode{kind: typedExpressionFor, span: expression.ExprSpan(), left: childRef(sourceID), thenBranch: childRef(bodyID), loopName: node.Variable}, true
 }
 
-func typeOverlayExpression(expression Expr, context typedEvaluationContext) (typedExpression, bool) {
+func typeOverlayExpression(unit *typedUnit, expression Expr, context typedEvaluationContext) (typedNode, bool) {
 	node, ok := expression.(*OverlayExpr)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	leftType, leftKnown, err := context.inferType(node.Base)
 	if err != nil || !leftKnown {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	rightType, rightKnown, err := context.inferType(node.Patch)
 	if err != nil || !rightKnown {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
-	left, ok := typeExpression(node.Base, leftType, context)
+	leftID, ok := typeExpressionToUnit(unit, node.Base, leftType, context)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
-	right, ok := typeExpression(node.Patch, rightType, context)
+	rightID, ok := typeExpressionToUnit(unit, node.Patch, rightType, context)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 
-	return typedExpression{kind: typedExpressionOverlay, span: expression.ExprSpan(), left: &left, right: &right}, true
+	return typedNode{kind: typedExpressionOverlay, span: expression.ExprSpan(), left: childRef(leftID), right: childRef(rightID)}, true
 }
 
-func typeRemovalExpression(expression Expr, context typedEvaluationContext) (typedExpression, bool) {
+func typeRemovalExpression(unit *typedUnit, expression Expr, context typedEvaluationContext) (typedNode, bool) {
 	node, ok := expression.(*RemovalExpr)
 	if !ok || len(node.Paths) == 0 {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	baseType, known, err := context.inferType(node.Base)
 	if err != nil || !known {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
-	base, ok := typeExpression(node.Base, baseType, context)
+	baseID, ok := typeExpressionToUnit(unit, node.Base, baseType, context)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 
-	return typedExpression{kind: typedExpressionRemoval, span: expression.ExprSpan(), operand: &base, paths: slices.Clone(node.Paths)}, true
+	return typedNode{kind: typedExpressionRemoval, span: expression.ExprSpan(), operand: childRef(baseID), paths: slices.Clone(node.Paths)}, true
 }
 
-func typePrimitiveConditionalExpression(expression Expr, inferred ResolvedType, context typedEvaluationContext) (typedExpression, bool) {
+func typePrimitiveConditionalExpression(unit *typedUnit, expression Expr, inferred ResolvedType, context typedEvaluationContext) (typedNode, bool) {
 	node, ok := expression.(*ConditionalExpr)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
-	condition, ok := typeBooleanSubexpression(node.Condition, context)
+	conditionID, ok := typeBooleanSubexpression(unit, node.Condition, context)
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	thenBindings := narrowStaticBindings(node.Condition, context.staticTypes, context.types, true)
 	elseBindings := narrowStaticBindings(node.Condition, context.staticTypes, context.types, false)
@@ -926,7 +1041,7 @@ func typePrimitiveConditionalExpression(expression Expr, inferred ResolvedType, 
 	elseContext.analysis = newTypedAnalysisCache()
 	elseType, elseKnown, elseErr := elseContext.inferType(node.Else)
 	if thenErr != nil || elseErr != nil || !thenKnown || !elseKnown {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 	branchTypes := []ResolvedType{thenType, elseType}
 	if literal, isLiteral := node.Condition.(*BoolExpr); isLiteral {
@@ -946,36 +1061,40 @@ func typePrimitiveConditionalExpression(expression Expr, inferred ResolvedType, 
 		}
 		if containsEmptyCollectionLiteral(branch) {
 			if !staticExpressionAssignableWithEmptyCollections(branch, branchType, inferred, context) {
-				return typedExpression{}, false
+				return typedNode{}, false
 			}
 
 			continue
 		}
 		if !staticTypeCompatibility(branchType, inferred, context.types).isAssignable() {
-			return typedExpression{}, false
+			return typedNode{}, false
 		}
 	}
-	thenBranch, ok := typeExpression(node.Then, thenType, thenContext)
+	var thenBranchID ExprID
 	if containsEmptyCollectionLiteral(node.Then) {
-		thenBranch, ok = typeExpressionWithExpectedCollections(node.Then, thenType, inferred, thenContext)
+		thenBranchID, ok = typeExpressionWithExpectedCollections(unit, node.Then, thenType, inferred, thenContext)
+	} else {
+		thenBranchID, ok = typeExpressionToUnit(unit, node.Then, thenType, thenContext)
 	}
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
-	elseBranch, ok := typeExpression(node.Else, elseType, elseContext)
+	var elseBranchID ExprID
 	if containsEmptyCollectionLiteral(node.Else) {
-		elseBranch, ok = typeExpressionWithExpectedCollections(node.Else, elseType, inferred, elseContext)
+		elseBranchID, ok = typeExpressionWithExpectedCollections(unit, node.Else, elseType, inferred, elseContext)
+	} else {
+		elseBranchID, ok = typeExpressionToUnit(unit, node.Else, elseType, elseContext)
 	}
 	if !ok {
-		return typedExpression{}, false
+		return typedNode{}, false
 	}
 
-	return typedExpression{
+	return typedNode{
 		kind:       typedExpressionConditional,
 		span:       expression.ExprSpan(),
-		condition:  &condition,
-		thenBranch: &thenBranch,
-		elseBranch: &elseBranch,
+		condition:  childRef(conditionID),
+		thenBranch: childRef(thenBranchID),
+		elseBranch: childRef(elseBranchID),
 	}, true
 }
 
