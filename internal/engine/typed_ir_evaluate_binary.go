@@ -64,7 +64,6 @@ func binaryOperandsNeedResolution(operator typedOperator, left, right RuntimeVal
 	if left.IsDeferred() || right.IsDeferred() {
 		return true
 	}
-	//nolint:exhaustive // 構造的な比較だけが子要素の解決を必要とします。
 	switch operator {
 	case typedOperatorEqual, typedOperatorNotEqual:
 		return runtimeValueHasDeferredStructure(left) || runtimeValueHasDeferredStructure(right)
