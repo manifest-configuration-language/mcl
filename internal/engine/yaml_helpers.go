@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -49,6 +50,7 @@ func validateYAMLNode(node *yaml.Node, depth int, count *int) error {
 	if *count > maxYAMLNodes {
 		return fmt.Errorf("YAML input exceeds the %d-node limit", maxYAMLNodes)
 	}
+	reclassifyYAMLPlainNumber(node)
 	for _, child := range node.Content {
 		if err := validateYAMLNode(child, depth+1, count); err != nil {
 			return err
@@ -56,6 +58,30 @@ func validateYAMLNode(node *yaml.Node, depth int, count *int) error {
 	}
 
 	return nil
+}
+
+var (
+	yamlPlainIntegerPattern = regexp.MustCompile(`^[-+]?[0-9]+$`)
+	yamlPlainFloatPattern   = regexp.MustCompile(`^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$`)
+)
+
+// reclassifyYAMLPlainNumber corrects the tag of plain scalars that YAML 1.2 Core Schema
+// defines as numbers but the YAML library classifies by 64-bit convertibility. MCL numeric
+// limits are checked later, so out-of-range numbers are rejected instead of becoming Strings.
+func reclassifyYAMLPlainNumber(node *yaml.Node) {
+	if node.Kind != yaml.ScalarNode || node.Style != 0 || (node.Tag != yamlTagString && node.Tag != yamlTagFloat) {
+		return
+	}
+	unsigned := strings.TrimLeft(node.Value, "+-")
+	switch {
+	case len(unsigned) > 1 && unsigned[0] == '0' && unsigned[1] != '.' && unsigned[1] != 'e' && unsigned[1] != 'E':
+		// 先頭が0の値は従来の進数規則に従い、ライブラリの分類を維持します。
+		return
+	case yamlPlainIntegerPattern.MatchString(node.Value):
+		node.Tag = yamlTagInt
+	case node.Tag == yamlTagString && yamlPlainFloatPattern.MatchString(node.Value):
+		node.Tag = yamlTagFloat
+	}
 }
 
 func normalizeYAMLDecimal(text string) (string, error) {
