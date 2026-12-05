@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	kubernetespkg "github.com/manifest-configuration-language/mcl/internal/kubernetes"
 )
 
 const (
@@ -254,4 +256,38 @@ func bundleWithConfigMaps(count int) Bundle {
 	}
 
 	return bundle
+}
+
+func TestOutputValidationUsesDestinationNamespace(t *testing.T) {
+	t.Parallel()
+
+	configMap := func(namespace string) Artifact {
+		metadata := []Entry{{Key: "name", Value: Value{Kind: String, Text: testSettingsName}}}
+		if namespace != "" {
+			metadata = append(metadata, Entry{Key: namespaceFieldName, Value: Value{Kind: String, Text: namespace}})
+		}
+
+		return Artifact{Value: Value{Kind: Map, Map: []Entry{
+			{Key: "apiVersion", Value: Value{Kind: String, Text: "v1"}},
+			{Key: "kind", Value: Value{Kind: String, Text: testConfigMapKind}},
+			{Key: metadataFieldName, Value: Value{Kind: Map, Map: metadata}},
+		}}}
+	}
+	for name, test := range map[string]struct {
+		artifacts []Artifact
+		namespace string
+		duplicate bool
+	}{
+		"omitted and default differ in production":   {[]Artifact{configMap(""), configMap("default")}, "production", false},
+		"omitted and production collide":             {[]Artifact{configMap(""), configMap("production")}, "production", true},
+		"omitted and default collide without target": {[]Artifact{configMap(""), configMap("default")}, "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := kubernetespkg.ValidateResourceArtifactsInNamespace(test.artifacts, builtinKubernetesResourceDescriptors, test.namespace)
+			if test.duplicate != (err != nil) {
+				t.Fatalf("ValidateResourceArtifactsInNamespace() error = %v, want duplicate %t", err, test.duplicate)
+			}
+		})
+	}
 }

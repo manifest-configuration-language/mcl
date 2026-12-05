@@ -38,15 +38,16 @@ const (
 )
 
 type BundleOutputPlan struct {
-	artifacts      []value.Artifact
-	phases         []string
-	phaseArtifacts map[string][]indexedArtifact
-	lifecycleErr   error
-	scopes         kubernetes.ScopeIndex
-	scopeErr       error
-	validated      map[string]bool
-	validatedAll   bool
-	rendered       map[string][]byte
+	artifacts            []value.Artifact
+	phases               []string
+	phaseArtifacts       map[string][]indexedArtifact
+	lifecycleErr         error
+	scopes               kubernetes.ScopeIndex
+	scopeErr             error
+	destinationNamespace string
+	validated            map[string]bool
+	validatedAll         bool
+	rendered             map[string][]byte
 }
 
 type indexedArtifact struct {
@@ -127,6 +128,17 @@ func NewBundleOutputPlan(artifacts []value.Artifact, scopes kubernetes.ScopeInde
 	return plan
 }
 
+// WithDestinationNamespace sets the Namespace that namespaced resources without metadata.namespace
+// are deployed to. An empty value selects the default Namespace. It discards earlier validation results.
+func (plan *BundleOutputPlan) WithDestinationNamespace(namespace string) *BundleOutputPlan {
+	plan.destinationNamespace = namespace
+	plan.validated = make(map[string]bool)
+	plan.validatedAll = false
+	plan.rendered = make(map[string][]byte)
+
+	return plan
+}
+
 func (plan *BundleOutputPlan) Validate() error {
 	if plan.lifecycleErr != nil {
 		return plan.lifecycleErr
@@ -193,7 +205,7 @@ func (plan *BundleOutputPlan) validatePhase(phase string) error {
 		return nil
 	}
 	artifacts := plan.phaseArtifacts[phase]
-	if err := validatePhaseArtifacts(artifacts, plan.scopes); err != nil {
+	if err := validatePhaseArtifacts(artifacts, plan.scopes, plan.destinationNamespace); err != nil {
 		return err
 	}
 	output, err := RenderArtifacts(artifactsForPhase(artifacts))
@@ -205,7 +217,7 @@ func (plan *BundleOutputPlan) validatePhase(phase string) error {
 	return nil
 }
 
-func validatePhaseArtifacts(artifacts []indexedArtifact, scopes kubernetes.ScopeIndex) error {
+func validatePhaseArtifacts(artifacts []indexedArtifact, scopes kubernetes.ScopeIndex, destinationNamespace string) error {
 	values := make([]value.Artifact, len(artifacts))
 	for index, artifact := range artifacts {
 		if artifact.artifact.Value.Kind == value.List {
@@ -213,7 +225,7 @@ func validatePhaseArtifacts(artifacts []indexedArtifact, scopes kubernetes.Scope
 		}
 		values[index] = artifact.artifact
 	}
-	return kubernetes.ValidateResourceArtifacts(values, scopes)
+	return kubernetes.ValidateResourceArtifactsInNamespace(values, scopes, destinationNamespace)
 }
 
 func artifactsForPhase(artifacts []indexedArtifact) []value.Artifact {

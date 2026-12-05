@@ -295,6 +295,12 @@ func NewBundleOutputPlan(bundle Bundle) *BundleOutputPlan {
 	return engine.NewBundleOutputPlan(bundle)
 }
 
+// NewBundleOutputPlanForNamespaceは、metadata.namespaceのない名前空間スコープResourceを
+// destinationNamespaceへ配置する出力planを返します。空文字列はdefaultを表します。
+func NewBundleOutputPlanForNamespace(bundle Bundle, destinationNamespace string) *BundleOutputPlan {
+	return engine.NewBundleOutputPlan(bundle).WithDestinationNamespace(destinationNamespace)
+}
+
 // RenderPhaseArtifactsはLifecycle情報を保った構造化Resourceを返します。
 func RenderPhaseArtifacts(bundle Bundle, phase string) ([]RenderedArtifact, error) {
 	return engine.RenderPhaseArtifacts(bundle, phase)

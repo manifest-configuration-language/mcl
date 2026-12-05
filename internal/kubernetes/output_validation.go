@@ -7,7 +7,18 @@ import (
 )
 
 // ValidateResourceArtifacts rejects invalid or duplicate Kubernetes resource identities in output order.
+// Namespaced resources without metadata.namespace are placed in the default Namespace.
 func ValidateResourceArtifacts(artifacts []value.Artifact, scopes ScopeIndex) error {
+	return ValidateResourceArtifactsInNamespace(artifacts, scopes, "")
+}
+
+// ValidateResourceArtifactsInNamespace is ValidateResourceArtifacts for a deployment target whose
+// destination Namespace applies to namespaced resources without metadata.namespace. An empty
+// destinationNamespace selects the default Namespace.
+func ValidateResourceArtifactsInNamespace(artifacts []value.Artifact, scopes ScopeIndex, destinationNamespace string) error {
+	if destinationNamespace == "" {
+		destinationNamespace = DefaultNamespace
+	}
 	seen := make(map[outputResourceIdentity]int, len(artifacts))
 	for index, artifact := range artifacts {
 		identity, isResource, err := ParseResourceIdentity(artifact.Value, AllowsGeneratedName(artifact.Lifecycle))
@@ -38,7 +49,7 @@ func ValidateResourceArtifacts(artifacts []value.Artifact, scopes ScopeIndex) er
 		switch descriptor.Scope {
 		case ScopeNamespaced:
 			if identity.Namespace == "" {
-				identity.Namespace = DefaultNamespace
+				identity.Namespace = destinationNamespace
 			}
 		case ScopeCluster:
 			identity.Namespace = ""
