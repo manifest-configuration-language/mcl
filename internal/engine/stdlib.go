@@ -227,6 +227,9 @@ func callRuntimeStandard(name string, arguments []RuntimeValue, names []string, 
 		if err == nil && (value.Kind() == List || value.Kind() == Map || value.Kind() == AdapterBundle) {
 			err = runtimeAllocationBudgetOf(state).chargeValueGraph(value)
 		}
+		if err == nil && value.Kind() == String {
+			err = runtimeAllocationBudgetOf(state).consumeString(len(value.TextValue()))
+		}
 
 		return value, err
 	}
@@ -688,12 +691,17 @@ func evaluateStringJoinBuiltin(arguments []RuntimeValue) (RuntimeValue, error) {
 		return RuntimeValue{}, fmt.Errorf("%s separator must be a String", fnStringJoin)
 	}
 	parts := make([]string, len(values.List))
+	size := int64(len(separator.TextValue())) * int64(max(len(values.List)-1, 0))
 	for index, item := range values.List {
 		item = runtimeNodeContents(item)
 		if item.Kind() != String {
 			return RuntimeValue{}, fmt.Errorf("%s item %d must be a String", fnStringJoin, index)
 		}
 		parts[index] = item.TextValue()
+		size += int64(len(parts[index]))
+		if err := checkRuntimeStringSize(size); err != nil {
+			return RuntimeValue{}, fmt.Errorf("%s: %w", fnStringJoin, err)
+		}
 	}
 
 	return RuntimeValue{Value: runtimeValueData{Kind: String, Text: strings.Join(parts, separator.TextValue())}}, nil

@@ -857,13 +857,18 @@ func (state *EvaluationState) ensureSession() *EvaluationSession {
 }
 
 type runtimeAllocationBudget struct {
-	values int
-	bytes  int64
+	values      int
+	bytes       int64
+	stringBytes int64
 }
 
 const (
 	maxRuntimeValueAllocations = 1_000_000
 	maxRuntimeAdapterYAMLBytes = 64 << 20
+	// maxRuntimeStringBytes is the largest String value that evaluation can generate.
+	maxRuntimeStringBytes = 16 << 20
+	// maxRuntimeGeneratedStringBytes bounds the total size of Strings generated in one evaluation.
+	maxRuntimeGeneratedStringBytes = 64 << 20
 )
 
 var errRuntimeAllocationLimit = errors.New("RuntimeValue allocation limit exceeded")
@@ -888,6 +893,31 @@ func (budget *runtimeAllocationBudget) consumeBytes(size int) error {
 		return fmt.Errorf("%w: adapter YAML input exceeds %d bytes", errRuntimeAllocationLimit, maxRuntimeAdapterYAMLBytes)
 	}
 	budget.bytes += int64(size)
+
+	return nil
+}
+
+// checkRuntimeStringSize rejects a generated String of size bytes that exceeds the single value limit.
+func checkRuntimeStringSize(size int64) error {
+	if size > maxRuntimeStringBytes {
+		return fmt.Errorf("%w: generated String exceeds %d bytes", errRuntimeAllocationLimit, maxRuntimeStringBytes)
+	}
+
+	return nil
+}
+
+// consumeString charges a generated String against the single value and cumulative limits.
+func (budget *runtimeAllocationBudget) consumeString(size int) error {
+	if err := checkRuntimeStringSize(int64(size)); err != nil {
+		return err
+	}
+	if budget == nil || size <= 0 {
+		return nil
+	}
+	if int64(size) > maxRuntimeGeneratedStringBytes-budget.stringBytes {
+		return fmt.Errorf("%w: generated Strings exceed %d bytes in total", errRuntimeAllocationLimit, maxRuntimeGeneratedStringBytes)
+	}
+	budget.stringBytes += int64(size)
 
 	return nil
 }

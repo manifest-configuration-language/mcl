@@ -269,6 +269,10 @@ func applyRuntimeTypedBinary(operator typedOperator, left, right RuntimeValue) (
 		return RuntimeValue{Value: runtimeValueData{Kind: Bool, Bool: result}}, nil
 	}
 	if operator == typedOperatorAdd && left.Kind() == String && right.Kind() == String {
+		if err := checkRuntimeStringSize(int64(len(left.TextValue())) + int64(len(right.TextValue()))); err != nil {
+			return RuntimeValue{}, err
+		}
+
 		return RuntimeValue{Value: runtimeValueData{Kind: String, Text: left.TextValue() + right.TextValue()}}, nil
 	}
 	if operator == typedOperatorAdd || isArithmeticOperator(operator) {

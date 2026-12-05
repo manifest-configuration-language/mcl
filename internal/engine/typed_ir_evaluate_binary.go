@@ -55,6 +55,12 @@ func (expression typedExpression) evaluateBinary(context typedEvaluationContext)
 		return RuntimeValue{}, sourceDiagnostic(context.sourcePath, expression.span, err)
 	}
 
+	if expression.operator == typedOperatorAdd && result.Kind() == String {
+		if err := context.allocations.consumeString(len(result.TextValue())); err != nil {
+			return RuntimeValue{}, sourceDiagnostic(context.sourcePath, expression.span, err)
+		}
+	}
+
 	return runtimeValueWithExpressionSources(result, context.sourcePath, expression.span, left, right), nil
 }
 
