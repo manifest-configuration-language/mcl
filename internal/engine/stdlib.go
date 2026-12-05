@@ -922,7 +922,12 @@ func runtimeMergeKeyFingerprint(value RuntimeValue) (string, bool) {
 }
 
 func writeRuntimeMergeKeyFingerprint(builder *strings.Builder, value RuntimeValue) bool {
-	builder.WriteByte(byte(value.Kind()))
+	kind := value.Kind()
+	if kind == AdapterBundle {
+		// equalRuntimeValuesはListとAdapterBundleを同じ比較対象として扱います。
+		kind = List
+	}
+	builder.WriteByte(byte(kind))
 	switch value.Kind() {
 	case Null:
 		return true
