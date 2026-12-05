@@ -386,6 +386,9 @@ func openEvaluationDependencies(ctx context.Context, root string, files *project
 			return nil, err
 		}
 	}
+	if options.CacheMaxBytes > 0 {
+		dependencies.SetCacheMaxBytes(options.CacheMaxBytes)
+	}
 	if options.GitCredentialProvider != nil {
 		dependencies.SetGitCredentialProvider(func(ctx context.Context, source string) (dependency.GitCredentials, error) {
 			credentials, err := options.GitCredentialProvider(ctx, source)

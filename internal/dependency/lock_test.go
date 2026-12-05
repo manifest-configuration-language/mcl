@@ -874,3 +874,171 @@ func TestOpenUpdateDoesNotRetainStaleEntriesAndReportsLockFileRead(t *testing.T)
 		t.Fatalf("fresh entry = %q, want %q", readOnly.manifests[freshURL], freshDigest)
 	}
 }
+
+func TestCacheMaxBytesFromEnv(t *testing.T) {
+	root := t.TempDir()
+	lock, err := Open(t.Context(), root, false, testToolchainIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(cacheMaxBytesEnvVar, "")
+	if got := lock.effectiveCacheMaxBytes(); got != DefaultCacheMaxBytes {
+		t.Fatalf("effectiveCacheMaxBytes() with empty env = %d, want %d", got, DefaultCacheMaxBytes)
+	}
+
+	t.Setenv(cacheMaxBytesEnvVar, "0")
+	if got := lock.effectiveCacheMaxBytes(); got != DefaultCacheMaxBytes {
+		t.Fatalf("effectiveCacheMaxBytes() with 0 = %d, want %d", got, DefaultCacheMaxBytes)
+	}
+
+	t.Setenv(cacheMaxBytesEnvVar, "-42")
+	if got := lock.effectiveCacheMaxBytes(); got != DefaultCacheMaxBytes {
+		t.Fatalf("effectiveCacheMaxBytes() with negative = %d, want %d", got, DefaultCacheMaxBytes)
+	}
+
+	t.Setenv(cacheMaxBytesEnvVar, "2048")
+	if got := lock.effectiveCacheMaxBytes(); got != 2048 {
+		t.Fatalf("effectiveCacheMaxBytes() with 2048 = %d, want 2048", got)
+	}
+
+	lock.SetCacheMaxBytes(4096)
+	if got := lock.effectiveCacheMaxBytes(); got != 4096 {
+		t.Fatalf("effectiveCacheMaxBytes() with explicit override = %d, want 4096", got)
+	}
+}
+
+func TestSharedCacheLRUEvictionOrder(t *testing.T) {
+	t.Parallel()
+
+	cacheDirectory := filepath.Join(t.TempDir(), "shared-cache")
+	projectRoot := t.TempDir()
+	lock, err := Open(t.Context(), projectRoot, true, testToolchainIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.SetCacheDirectory(cacheDirectory); err != nil {
+		t.Fatal(err)
+	}
+	// Limit cache to 110 bytes so two 50-byte entries fit, but three (150 bytes) trigger eviction.
+	lock.SetCacheMaxBytes(110)
+
+	entryA := []byte(strings.Repeat("a", 50))
+	entryB := []byte(strings.Repeat("b", 50))
+	entryC := []byte(strings.Repeat("c", 50))
+	digestA := contentutil.SHA256(entryA)
+	digestB := contentutil.SHA256(entryB)
+	digestC := contentutil.SHA256(entryC)
+
+	if err := lock.writeCache(digestA, entryA); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.writeCache(digestB, entryB); err != nil {
+		t.Fatal(err)
+	}
+
+	// Age both entries so a cache hit on A visibly advances A's mtime ahead of B.
+	olderA := time.Now().Add(-2 * time.Hour)
+	olderB := time.Now().Add(-1 * time.Hour)
+	if err := os.Chtimes(filepath.Join(cacheDirectory, "sha256", digestA), olderA, olderA); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(cacheDirectory, "sha256", digestB), olderB, olderB); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reading A touches its mtime, making B the oldest entry.
+	gotA, err := lock.readCache(digestA, 1024)
+	if err != nil || string(gotA) != string(entryA) {
+		t.Fatalf("readCache(A) = (%q, %v), want %q", gotA, err, entryA)
+	}
+
+	// Writing C pushes total size to 150 > 110, so B should be evicted while A and C remain.
+	if err := lock.writeCache(digestC, entryC); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(filepath.Join(cacheDirectory, "sha256", digestB)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected oldest unaccessed entry B (%s) to be evicted, stat err = %v", digestB, err)
+	}
+	if _, err := os.Stat(filepath.Join(cacheDirectory, "sha256", digestA)); err != nil {
+		t.Fatalf("expected recently read entry A (%s) to remain, stat err = %v", digestA, err)
+	}
+	if _, err := os.Stat(filepath.Join(cacheDirectory, "sha256", digestC)); err != nil {
+		t.Fatalf("expected newly written entry C (%s) to remain, stat err = %v", digestC, err)
+	}
+}
+
+func TestSharedCacheConcurrentReadsAndWritesWithEviction(t *testing.T) {
+	t.Parallel()
+
+	cacheDirectory := filepath.Join(t.TempDir(), "shared-cache")
+	const entrySize = 128
+	const maxBytes = entrySize * 4
+
+	const workers = 12
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*8)
+	for worker := range workers {
+		wg.Go(func() {
+			root := t.TempDir()
+			lock, err := Open(t.Context(), root, true, testToolchainIdentity())
+			if err != nil {
+				errs <- err
+
+				return
+			}
+			if err := lock.SetCacheDirectory(cacheDirectory); err != nil {
+				errs <- err
+
+				return
+			}
+			lock.SetCacheMaxBytes(maxBytes)
+
+			for iter := range 6 {
+				payload := []byte(fmt.Sprintf("w%02d-i%02d-%s", worker, iter, strings.Repeat("x", entrySize-8)))
+				digest := contentutil.SHA256(payload)
+				if err := lock.writeCache(digest, payload); err != nil {
+					errs <- err
+
+					return
+				}
+				data, err := lock.readCache(digest, 1024)
+				if err == nil && contentutil.SHA256(data) != digest {
+					errs <- fmt.Errorf("cache corruption for digest %s", digest)
+
+					return
+				}
+				if err != nil && !errors.Is(err, ErrRemoteDependencyUnavailable) {
+					errs <- err
+
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent cache operation failed: %v", err)
+	}
+
+	entries, err := os.ReadDir(filepath.Join(cacheDirectory, "sha256"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var totalBytes int64
+	for _, entry := range entries {
+		if !contentutil.IsSHA256(entry.Name()) {
+			t.Fatalf("unexpected non-digest file left in cache: %q", entry.Name())
+		}
+		info, err := entry.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		totalBytes += info.Size()
+	}
+	if totalBytes > maxBytes {
+		t.Fatalf("cache size after concurrent writes = %d bytes, want <= %d", totalBytes, maxBytes)
+	}
+}

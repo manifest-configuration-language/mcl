@@ -28,7 +28,9 @@ const (
 type EvaluationOptions struct {
 	AllowNondeterministicOutput bool
 	// CacheDirectory shares digest-addressed dependencies between project evaluations. It must be absolute and requires an OS-backed project filesystem; empty keeps the project-local cache.
-	CacheDirectory        string
+	CacheDirectory string
+	// CacheMaxBytes limits the total size in bytes of cached dependencies under CacheDirectory (or the project cache); non-positive values fall back to MCL_CACHE_MAX_BYTES or the 1 GiB default.
+	CacheMaxBytes         int64
 	KubernetesVersion     string
 	ParameterSources      map[string]ParameterSource
 	GitCredentialProvider GitCredentialProvider

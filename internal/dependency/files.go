@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	contentutil "github.com/manifest-configuration-language/mcl/internal/content"
 	"github.com/manifest-configuration-language/mcl/internal/safepath"
@@ -150,4 +151,24 @@ func (filesystem *rootFilesystem) readLimitedFile(name string, maximumSize int64
 	}
 
 	return data, nil
+}
+
+func (filesystem *rootFilesystem) touchFile(name string) {
+	if !filesystem.osBacked || !fs.ValidPath(name) {
+		return
+	}
+	root, err := os.OpenRoot(filesystem.root)
+	if err != nil {
+		return
+	}
+	defer func() {
+		_ = root.Close()
+	}()
+	relative := filepath.FromSlash(name)
+	info, err := root.Lstat(relative)
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	now := time.Now()
+	_ = root.Chtimes(relative, now, now)
 }

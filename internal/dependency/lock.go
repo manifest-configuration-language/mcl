@@ -1,6 +1,7 @@
 package dependency
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -12,7 +13,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	contentutil "github.com/manifest-configuration-language/mcl/internal/content"
@@ -33,6 +37,13 @@ const maxRemoteRedirects = 10
 
 const schemeHTTPS = "https"
 
+// DefaultCacheMaxBytes limits the total size of cached dependencies to 1 GiB by default.
+const DefaultCacheMaxBytes int64 = 1 << 30
+
+const cacheMaxBytesEnvVar = "MCL_CACHE_MAX_BYTES"
+
+var cachePruneLocks sync.Map
+
 const (
 	// MaxKustomizeSourceBytes limits the combined size of files in a Kustomize source.
 	MaxKustomizeSourceBytes = 16 << 20
@@ -49,6 +60,7 @@ type Lock struct {
 	ctx               context.Context
 	root              string
 	cacheFilesystem   *rootFilesystem
+	cacheMaxBytes     int64
 	update            bool
 	fetchLocked       bool
 	lockFileRead      bool
@@ -234,6 +246,25 @@ func (lock *Lock) SetCacheDirectory(directory string) error {
 	lock.cacheFilesystem = newOSRootFilesystem(resolved)
 
 	return nil
+}
+
+// SetCacheMaxBytes overrides the maximum total byte size retained in the dependency cache.
+// Non-positive values fall back to MCL_CACHE_MAX_BYTES or DefaultCacheMaxBytes.
+func (lock *Lock) SetCacheMaxBytes(maxBytes int64) {
+	lock.cacheMaxBytes = maxBytes
+}
+
+func (lock *Lock) effectiveCacheMaxBytes() int64 {
+	if lock.cacheMaxBytes > 0 {
+		return lock.cacheMaxBytes
+	}
+	if raw := strings.TrimSpace(os.Getenv(cacheMaxBytesEnvVar)); raw != "" {
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+
+	return DefaultCacheMaxBytes
 }
 
 func openLockedFetchWithFilesystem(ctx context.Context, root string, identity ToolchainIdentity, files *rootFilesystem) (*Lock, error) {
@@ -788,7 +819,14 @@ func (lock *Lock) readCache(digest string, maximumSize int64) ([]byte, error) {
 	}
 	data, err := filesystem.readLimitedFile(relative, maximumSize)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("%w: cached Manifest with SHA-256 %s is missing; run mcl update", ErrRemoteDependencyUnavailable, digest)
+		}
+
 		return nil, fmt.Errorf("read cached Manifest: %w", err)
+	}
+	if filesystem.osBacked {
+		filesystem.touchFile(relative)
 	}
 
 	return data, nil
@@ -813,8 +851,99 @@ func (lock *Lock) writeCache(digest string, data []byte) error {
 	if err := filesystem.writeFileAtomic(filepath.ToSlash(relative), data); err != nil {
 		return fmt.Errorf("write dependency cache: %w", err)
 	}
+	if filesystem.osBacked {
+		lock.pruneCache(filesystem, cacheRoot, digest)
+	}
 
 	return nil
+}
+
+type cacheEntry struct {
+	name    string
+	relPath string
+	size    int64
+	modTime time.Time
+}
+
+func cachePruneMutex(cacheRoot string) *sync.Mutex {
+	mutex, _ := cachePruneLocks.LoadOrStore(cacheRoot, &sync.Mutex{})
+
+	return mutex.(*sync.Mutex)
+}
+
+func (lock *Lock) pruneCache(filesystem *rootFilesystem, cacheRoot, keepDigest string) {
+	if !filesystem.osBacked {
+		return
+	}
+	maxBytes := lock.effectiveCacheMaxBytes()
+	if maxBytes <= 0 {
+		return
+	}
+	mutex := cachePruneMutex(cacheRoot)
+	mutex.Lock()
+	defer mutex.Unlock()
+
+	root, err := os.OpenRoot(cacheRoot)
+	if err != nil {
+		return
+	}
+	defer func() {
+		_ = root.Close()
+	}()
+
+	sha256Rel := "sha256"
+	if lock.cacheFilesystem == nil {
+		sha256Rel = filepath.Join(".mcl", "cache", "sha256")
+	}
+	dir, err := root.Open(sha256Rel)
+	if err != nil {
+		return
+	}
+	entries, readErr := dir.ReadDir(-1)
+	_ = dir.Close()
+	if readErr != nil && len(entries) == 0 {
+		return
+	}
+
+	var totalSize int64
+	candidates := make([]cacheEntry, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if !contentutil.IsSHA256(name) {
+			continue
+		}
+		relPath := filepath.Join(sha256Rel, name)
+		info, err := root.Lstat(relPath)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		size := info.Size()
+		totalSize += size
+		candidates = append(candidates, cacheEntry{
+			name:    name,
+			relPath: relPath,
+			size:    size,
+			modTime: info.ModTime(),
+		})
+	}
+	if totalSize <= maxBytes {
+		return
+	}
+
+	slices.SortFunc(candidates, func(a, b cacheEntry) int {
+		return cmp.Or(a.modTime.Compare(b.modTime), cmp.Compare(a.name, b.name))
+	})
+	for _, candidate := range candidates {
+		if totalSize <= maxBytes {
+			break
+		}
+		if candidate.name == keepDigest {
+			continue
+		}
+		if err := root.Remove(candidate.relPath); err == nil || errors.Is(err, fs.ErrNotExist) {
+			totalSize -= candidate.size
+		}
+	}
 }
 
 func fetchRemote(ctx context.Context, source, category string) ([]byte, error) {
