@@ -54,3 +54,31 @@ func TestLineAtReturnsOneBasedLineAndByteBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestLineBoundsReturnsOneBasedByteOffsets(t *testing.T) {
+	t.Parallel()
+
+	index := New("first\r\n\nthird")
+	for _, test := range []struct {
+		line  int
+		start int
+		end   int
+		ok    bool
+	}{
+		{line: 0, ok: false},
+		{line: -1, ok: false},
+		{line: 1, start: 0, end: len("first"), ok: true},
+		{line: 2, start: len("first\r\n"), end: len("first\r\n"), ok: true},
+		{line: 3, start: len("first\r\n\n"), end: len("first\r\n\nthird"), ok: true},
+		{line: 4, ok: false},
+	} {
+		start, end, ok := index.LineBounds(test.line)
+		if start != test.start || end != test.end || ok != test.ok {
+			t.Errorf("LineBounds(%d) = (%d, %d, %v), want (%d, %d, %v)", test.line, start, end, ok, test.start, test.end, test.ok)
+		}
+	}
+	var nilIndex *Index
+	if start, end, ok := nilIndex.LineBounds(1); ok || start != 0 || end != 0 {
+		t.Errorf("nil Index.LineBounds(1) = (%d, %d, %v), want (0, 0, false)", start, end, ok)
+	}
+}

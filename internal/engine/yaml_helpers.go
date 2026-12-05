@@ -9,33 +9,22 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/manifest-configuration-language/mcl/internal/sourceindex"
 	"github.com/shopspring/decimal"
 	"go.yaml.in/yaml/v3"
 )
 
 func sourceLineSpan(source []byte, line int) (SourceSpan, bool) {
-	start := 0
-	for current := 1; current < line; current++ {
-		newline := start
-		for newline < len(source) && source[newline] != '\n' {
-			newline++
-		}
-		if newline == len(source) {
-			return SourceSpan{}, false
-		}
-		start = newline + 1
-	}
-	if start > len(source) {
+	if line < 1 {
 		return SourceSpan{}, false
 	}
-	end := start
-	for end < len(source) && source[end] != '\n' {
-		end++
-	}
-	if end > start && source[end-1] == '\r' {
-		end--
-	}
-	if end <= start {
+
+	return sourceLineSpanFromIndex(sourceindex.New(string(source)), line)
+}
+
+func sourceLineSpanFromIndex(index *sourceindex.Index, line int) (SourceSpan, bool) {
+	start, end, ok := index.LineBounds(line)
+	if !ok || end <= start {
 		return SourceSpan{}, false
 	}
 
@@ -131,8 +120,11 @@ func isASCIIDigit(value byte) bool {
 	return value >= '0' && value <= '9'
 }
 
-func yamlNodeSourceSpan(source []byte, node *yaml.Node) SourceSpan {
-	lineSpan, ok := sourceLineSpan(source, node.Line)
+func yamlNodeSourceSpan(source []byte, index *sourceindex.Index, node *yaml.Node) SourceSpan {
+	if index == nil {
+		index = sourceindex.New(string(source))
+	}
+	lineSpan, ok := sourceLineSpanFromIndex(index, node.Line)
 	if !ok || node.Kind != yaml.ScalarNode {
 		return lineSpan
 	}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/manifest-configuration-language/mcl/internal/k8sschema"
 	kubernetespkg "github.com/manifest-configuration-language/mcl/internal/kubernetes"
+	"github.com/manifest-configuration-language/mcl/internal/sourceindex"
 	"github.com/shopspring/decimal"
 	"go.yaml.in/yaml/v3"
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
@@ -275,6 +276,7 @@ func registerCatalogCustomResourceDefinitionYAML(schemas map[customResourceDefin
 		return errors.New("spec.versions must be a non-empty List")
 	}
 	registeredVersions := make(map[string]struct{}, len(versions.Content))
+	var lineIndex *sourceindex.Index
 	for _, versionEntry := range versions.Content {
 		version, hasVersion := yamlNodeStringField(versionEntry, "name")
 		servedValue, hasServed := yamlNodeMapValue(versionEntry, "served")
@@ -289,7 +291,10 @@ func registerCatalogCustomResourceDefinitionYAML(schemas map[customResourceDefin
 		key := customResourceDefinitionKey{group: group, version: version, kind: kind}
 		registered := crdVersionSchema{served: served, descriptor: descriptor}
 		if served {
-			openAPISchema, location, err := customResourceOpenAPISchemaYAML(versionEntry, source, sourcePath)
+			if lineIndex == nil {
+				lineIndex = sourceindex.New(string(source))
+			}
+			openAPISchema, location, err := customResourceOpenAPISchemaYAML(versionEntry, source, lineIndex, sourcePath)
 			if err != nil {
 				return fmt.Errorf("schema for %s %s/%s: %w", kind, group, version, err)
 			}
@@ -336,7 +341,7 @@ func yamlNodeBoolValue(node *yaml.Node) (bool, bool) {
 	return value, err == nil
 }
 
-func customResourceOpenAPISchemaYAML(version *yaml.Node, source []byte, sourcePath string) (*yaml.Node, SourceDiagnosticLocation, error) {
+func customResourceOpenAPISchemaYAML(version *yaml.Node, source []byte, lineIndex *sourceindex.Index, sourcePath string) (*yaml.Node, SourceDiagnosticLocation, error) {
 	versionSchema, exists := yamlNodeMapValue(version, "schema")
 	if !exists {
 		return nil, SourceDiagnosticLocation{}, errors.New("schema is missing")
@@ -345,7 +350,7 @@ func customResourceOpenAPISchemaYAML(version *yaml.Node, source []byte, sourcePa
 	if !exists || openAPISchema.Kind != yaml.MappingNode {
 		return nil, SourceDiagnosticLocation{}, errors.New("schema.openAPIV3Schema must be a Map")
 	}
-	location := SourceDiagnosticLocation{Path: sourcePath, Span: yamlNodeSourceSpan(source, openAPISchema), Message: "CRD OpenAPI schema"}
+	location := SourceDiagnosticLocation{Path: sourcePath, Span: yamlNodeSourceSpan(source, lineIndex, openAPISchema), Message: "CRD OpenAPI schema"}
 
 	return openAPISchema, location, nil
 }
@@ -512,7 +517,7 @@ func encodeCRDOpenAPISchema(schema *crdVersionSchema) ([]byte, error) {
 	value := schema.openAPISchema
 	if schema.openAPISchemaNode != nil {
 		var err error
-		value, err = runtimeYAMLNodeValue(schema.openAPISchemaNode, nil, "", nil)
+		value, err = runtimeYAMLNodeValue(schema.openAPISchemaNode, nil, nil, "", nil)
 		if err != nil {
 			return nil, err
 		}

@@ -50,22 +50,33 @@ func (index *Index) PositionAt(offset int) Position {
 	return Position{Line: line, Character: character}
 }
 
-// LineAtは1始まりの行番号と改行を除くbyte範囲を返します。
-func (index *Index) LineAt(offset int) (line, start, end int) {
-	offset = min(max(offset, 0), len(index.source))
-	line = sort.Search(len(index.lineStarts), func(line int) bool {
-		return index.lineStarts[line] > offset
-	}) - 1
-	start = index.lineStarts[line]
+// LineBoundsは1始まりの行番号に対応する改行を除くbyte範囲を返します。
+func (index *Index) LineBounds(line int) (start, end int, ok bool) {
+	if index == nil || line < 1 || line > len(index.lineStarts) {
+		return 0, 0, false
+	}
+	zeroBased := line - 1
+	start = index.lineStarts[zeroBased]
 	end = len(index.source)
-	if line+1 < len(index.lineStarts) {
-		end = index.lineStarts[line+1] - 1
+	if zeroBased+1 < len(index.lineStarts) {
+		end = index.lineStarts[zeroBased+1] - 1
 	}
 	if end > start && index.source[end-1] == '\r' {
 		end--
 	}
 
-	return line + 1, start, end
+	return start, end, true
+}
+
+// LineAtは1始まりの行番号と改行を除くbyte範囲を返します。
+func (index *Index) LineAt(offset int) (line, start, end int) {
+	offset = min(max(offset, 0), len(index.source))
+	line = sort.Search(len(index.lineStarts), func(line int) bool {
+		return index.lineStarts[line] > offset
+	})
+	start, end, _ = index.LineBounds(line)
+
+	return line, start, end
 }
 
 // OffsetAtは0始まりのLSP positionをbyte offsetへ変換します。

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/manifest-configuration-language/mcl/internal/sourceindex"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -28,6 +29,7 @@ func decodeRuntimeYAMLDocuments(source []byte, sourcePath string, allocationBudg
 	decoder := yaml.NewDecoder(bytes.NewReader(source))
 	result := RuntimeValue{Value: runtimeValueData{Kind: AdapterBundle, Span: SourceSpan{End: len(source)}, SourcePath: sourcePath}, List: make([]RuntimeValue, 0)}
 	var nodeCount int
+	var lineIndex *sourceindex.Index
 	for {
 		var document yaml.Node
 		if err := decoder.Decode(&document); err != nil {
@@ -43,11 +45,14 @@ func decodeRuntimeYAMLDocuments(source []byte, sourcePath string, allocationBudg
 		if err := validateYAMLNode(document.Content[0], 0, &nodeCount); err != nil {
 			return RuntimeValue{}, err
 		}
+		if lineIndex == nil {
+			lineIndex = sourceindex.New(string(source))
+		}
 		var allocationBudget *runtimeAllocationBudget
 		if len(allocationBudgets) != 0 {
 			allocationBudget = allocationBudgets[0]
 		}
-		value, err := runtimeYAMLNodeValue(document.Content[0], source, sourcePath, allocationBudget)
+		value, err := runtimeYAMLNodeValue(document.Content[0], source, lineIndex, sourcePath, allocationBudget)
 		if err != nil {
 			return RuntimeValue{}, err
 		}
@@ -144,11 +149,11 @@ func validateRuntimeYAMLNodeShape(node *yaml.Node) error {
 	return nil
 }
 
-func runtimeYAMLNodeValue(node *yaml.Node, source []byte, sourcePath string, allocationBudget *runtimeAllocationBudget) (RuntimeValue, error) {
+func runtimeYAMLNodeValue(node *yaml.Node, source []byte, lineIndex *sourceindex.Index, sourcePath string, allocationBudget *runtimeAllocationBudget) (RuntimeValue, error) {
 	if err := allocationBudget.consume(1); err != nil {
 		return RuntimeValue{}, err
 	}
-	span := yamlNodeSourceSpan(source, node)
+	span := yamlNodeSourceSpan(source, lineIndex, node)
 	if err := validateYAMLNodeTag(node); err != nil {
 		return RuntimeValue{}, err
 	}
@@ -194,7 +199,7 @@ func runtimeYAMLNodeValue(node *yaml.Node, source []byte, sourcePath string, all
 		metadata.Kind = List
 		value := RuntimeValue{Value: metadata, List: make([]RuntimeValue, 0, len(node.Content))}
 		for _, child := range node.Content {
-			item, err := runtimeYAMLNodeValue(child, source, sourcePath, allocationBudget)
+			item, err := runtimeYAMLNodeValue(child, source, lineIndex, sourcePath, allocationBudget)
 			if err != nil {
 				return RuntimeValue{}, err
 			}
@@ -221,12 +226,12 @@ func runtimeYAMLNodeValue(node *yaml.Node, source []byte, sourcePath string, all
 				return RuntimeValue{}, fmt.Errorf("duplicate YAML key %q", keyNode.Value)
 			}
 			seen[keyNode.Value] = true
-			child, err := runtimeYAMLNodeValue(node.Content[index+1], source, sourcePath, allocationBudget)
+			child, err := runtimeYAMLNodeValue(node.Content[index+1], source, lineIndex, sourcePath, allocationBudget)
 			if err != nil {
 				return RuntimeValue{}, err
 			}
 			value.Map = append(value.Map, RuntimeEntry{
-				Key: keyNode.Value, KeySpan: yamlNodeSourceSpan(source, keyNode), KeySourcePath: sourcePath, Value: child,
+				Key: keyNode.Value, KeySpan: yamlNodeSourceSpan(source, lineIndex, keyNode), KeySourcePath: sourcePath, Value: child,
 			})
 		}
 
