@@ -501,20 +501,15 @@ jobs:
           name: mcl-npm-${{ needs.prepare.outputs.version }}
           path: ${{ runner.temp }}/mcl-npm-packages
 
-      - name: Publish Browser SDK to npm
-        uses: JS-DevTools/npm-publish@v4.1.5
-        with:
-          package: ${{ runner.temp }}/mcl-npm-packages/manifest-configuration-language-browser-${{ needs.prepare.outputs.version }}.tgz
-          access: public
-          provenance: true
-          strategy: upgrade
-          tag: ${{ inputs.channel == 'rc' && 'next' || 'latest' }}
-
-      - name: Publish Language Package to npm
-        uses: JS-DevTools/npm-publish@v4.1.5
-        with:
-          package: ${{ runner.temp }}/mcl-npm-packages/manifest-configuration-language-language-${{ needs.prepare.outputs.version }}.tgz
-          access: public
-          provenance: true
-          strategy: upgrade
-          tag: ${{ inputs.channel == 'rc' && 'next' || 'latest' }}
+      - name: Publish npm packages
+        env:
+          NPM_TAG: ${{ inputs.channel == 'rc' && 'next' || 'latest' }}
+        run: |
+          set -euo pipefail
+          version="${{ needs.prepare.outputs.version }}"
+          node scripts/publish-npm-package.mjs \
+            "@manifest-configuration-language/browser" "$version" \
+            "${RUNNER_TEMP}/mcl-npm-packages/manifest-configuration-language-browser-${version}.tgz"
+          node scripts/publish-npm-package.mjs \
+            "@manifest-configuration-language/language" "$version" \
+            "${RUNNER_TEMP}/mcl-npm-packages/manifest-configuration-language-language-${version}.tgz"

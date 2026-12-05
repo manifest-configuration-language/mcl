@@ -114,6 +114,9 @@ jobs:
           - name: Lint GitHub Actions
             timeout-minutes: 15
             run: mise run lint:gha
+          - name: Test npm release publishing logic
+            timeout-minutes: 15
+            run: node --test scripts/publish-npm-package.test.mjs
           - name: Browser SDK tests
             timeout-minutes: 15
             run: pnpm --filter @manifest-configuration-language/browser run test:unit
