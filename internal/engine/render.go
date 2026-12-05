@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strconv"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 func runtimeValueToYAMLNode(value RuntimeValue) (*yaml.Node, error) {

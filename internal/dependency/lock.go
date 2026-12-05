@@ -18,7 +18,7 @@ import (
 	contentutil "github.com/manifest-configuration-language/mcl/internal/content"
 	"github.com/manifest-configuration-language/mcl/internal/netpolicy"
 	"github.com/manifest-configuration-language/mcl/internal/safepath"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 const maxRemoteManifestSize = 16 << 20

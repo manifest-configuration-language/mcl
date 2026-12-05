@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/shopspring/decimal"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 func sourceLineSpan(source []byte, line int) (SourceSpan, bool) {

@@ -12,7 +12,7 @@ import (
 
 	"github.com/manifest-configuration-language/mcl/internal/source"
 	values "github.com/manifest-configuration-language/mcl/internal/value"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // ManifestSourceMapはYAML出力のdocumentごとに値とソース位置を対応付けます。

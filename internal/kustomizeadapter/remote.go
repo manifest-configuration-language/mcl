@@ -19,7 +19,7 @@ import (
 	"github.com/manifest-configuration-language/mcl/internal/dependency"
 	"github.com/manifest-configuration-language/mcl/internal/kustomizeconfig"
 	"github.com/manifest-configuration-language/mcl/internal/safepath"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 )
 

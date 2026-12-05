@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/manifest-configuration-language/mcl/internal/dependency"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 	"sigs.k8s.io/kustomize/api/konfig"
 	"sigs.k8s.io/kustomize/api/krusty"
 	"sigs.k8s.io/kustomize/api/types"

@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 func decodeRuntimeYAMLDocuments(source []byte, sourcePath string, allocationBudgets ...*runtimeAllocationBudget) (RuntimeValue, error) {

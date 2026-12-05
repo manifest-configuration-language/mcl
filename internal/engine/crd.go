@@ -16,7 +16,7 @@ import (
 	"github.com/manifest-configuration-language/mcl/internal/k8sschema"
 	kubernetespkg "github.com/manifest-configuration-language/mcl/internal/kubernetes"
 	"github.com/shopspring/decimal"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"

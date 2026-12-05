@@ -10,7 +10,7 @@ import (
 	"strconv"
 
 	values "github.com/manifest-configuration-language/mcl/internal/value"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 var jsonNumberPattern = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
