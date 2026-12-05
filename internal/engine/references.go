@@ -941,7 +941,11 @@ func invokeRuntimeRule(rule RuntimeRule, value RuntimeValue, state *EvaluationSt
 	var failures []RuleFailure
 	for _, requirement := range rule.Requirements {
 		child.SourcePath = requirement.SourcePath
-		condition, actual, err := evaluateRuntimeRuleRequirement(requirement.Expression, &child, resolve)
+		expression, ok := requirement.Expression.expression()
+		if !ok {
+			return nil, fmt.Errorf("line %d: rule %q require %q has an invalid typed expression reference", requirement.Line, rule.Name, requirement.Source)
+		}
+		condition, actual, err := evaluateRuntimeRuleRequirement(expression, &child, resolve)
 		if err != nil {
 			return nil, fmt.Errorf("line %d: rule %q require %q: %w", requirement.Line, rule.Name, requirement.Source, err)
 		}
@@ -969,6 +973,11 @@ func invokeRuntimeRule(rule RuntimeRule, value RuntimeValue, state *EvaluationSt
 }
 
 func evaluateRuntimeRuleRequirement(expression typedExpression, state *EvaluationState, resolve func(*RuntimeValue) error) (RuntimeValue, string, error) {
+	var ok bool
+	expression, ok = typedExpressionView(expression)
+	if !ok {
+		return RuntimeValue{}, "", sourceDiagnostic(state.SourcePath, SourceSpan{}, errors.New("invalid typed arena expression ID"))
+	}
 	if expression.kind != typedExpressionBinary || !isBooleanComparisonOperator(expression.operator) || expression.left == nil || expression.right == nil {
 		condition, err := evaluateTypedExpressionRuntime(expression, state)
 		if err != nil {
@@ -1021,12 +1030,25 @@ func evaluateRuntimeRuleRequirement(expression typedExpression, state *Evaluatio
 }
 
 func isTypedScalarLiteral(expression typedExpression) bool {
+	if view, ok := typedExpressionView(expression); ok {
+		expression = view
+	} else {
+		return false
+	}
 	switch expression.kind {
 	case typedExpressionNull, typedExpressionBool, typedExpressionInteger, typedExpressionDecimal, typedExpressionString:
 		return true
 	default:
 		return false
 	}
+}
+
+func typedExpressionView(expression typedExpression) (typedExpression, bool) {
+	if expression.arenaUnit == nil {
+		return expression, true
+	}
+
+	return expression.arenaUnit.expression(expression.arenaID)
 }
 
 func runtimeKubernetesResourceTarget(value RuntimeValue) string {

@@ -118,7 +118,7 @@ type RuntimeRule struct {
 type runtimeRuleIdentity byte
 
 type typedRuleRequirement struct {
-	Expression typedExpression
+	Expression typedExpressionRef
 	Source     string
 	Message    string
 	SourcePath string
@@ -736,9 +736,6 @@ func (state *runtimeValueCloneState) cloneRule(source *RuntimeRule) *RuntimeRule
 	state.rules[source] = &rule
 	rule.ParameterDefinitions = slices.Clone(rule.ParameterDefinitions)
 	rule.Requirements = slices.Clone(rule.Requirements)
-	for index := range rule.Requirements {
-		rule.Requirements[index].Expression = cloneTypedExpression(rule.Requirements[index].Expression)
-	}
 	rule.Closure = maps.Clone(rule.Closure)
 	for name, captured := range rule.Closure {
 		rule.Closure[name] = state.clone(captured)

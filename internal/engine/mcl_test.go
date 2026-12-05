@@ -786,6 +786,49 @@ validate "api" using matches
 	}
 }
 
+func TestRuleFailedComparisonReportsNonLiteralActualValue(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{
+		`rule matches(value: String):
+  require value == "expected"
+emit "entry"
+validate "actual" using matches
+`,
+		`rule matches(value: String):
+  require "expected" == value
+emit "entry"
+validate "actual" using matches
+`,
+	} {
+		module, err := ParseAST(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bundle, state, err := evaluateASTRuntime(module)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(bundle.PendingValidations) != 1 {
+			t.Fatalf("pending validations = %d, want 1", len(bundle.PendingValidations))
+		}
+		validation := bundle.PendingValidations[0]
+		value := RuntimeValue{Value: runtimeValueData{Kind: String, Text: "actual"}}
+		state.ActiveRules = make(map[*runtimeRuleIdentity]bool)
+		failures, err := invokeRuntimeRule(validation.Rule, value, state, func(*RuntimeValue) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(failures) != 1 || failures[0].Actual != `"actual"` {
+			t.Fatalf("rule failures = %#v, want one failure with actual value %q", failures, `"actual"`)
+		}
+		if failures[0].Expression != validation.Rule.Requirements[0].Source ||
+			failures[0].Line != validation.Rule.Requirements[0].Line ||
+			failures[0].Span != validation.Rule.Requirements[0].Span {
+			t.Fatalf("rule failure provenance = %#v, want requirement source, line, and span", failures[0])
+		}
+	}
+}
+
 func TestDeferredReferencesResolveBeforeExpressionOperators(t *testing.T) {
 	t.Parallel()
 	source := `import "std:list" as lists
