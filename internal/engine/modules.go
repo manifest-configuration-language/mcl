@@ -30,10 +30,12 @@ type EvaluationOptions struct {
 	// CacheDirectory shares digest-addressed dependencies between project evaluations. It must be absolute and requires an OS-backed project filesystem; empty keeps the project-local cache.
 	CacheDirectory string
 	// CacheMaxBytes limits the total size in bytes of cached dependencies under CacheDirectory (or the project cache); non-positive values fall back to MCL_CACHE_MAX_BYTES or the 1 GiB default.
-	CacheMaxBytes         int64
-	KubernetesVersion     string
-	ParameterSources      map[string]ParameterSource
-	GitCredentialProvider GitCredentialProvider
+	CacheMaxBytes          int64
+	KubernetesVersion      string
+	ParameterSources       map[string]ParameterSource
+	GitCredentialProvider  GitCredentialProvider
+	OCICredentialProvider  OCICredentialProvider
+	HTTPCredentialProvider HTTPCredentialProvider
 }
 
 type GitCredentials struct {
@@ -42,6 +44,27 @@ type GitCredentials struct {
 }
 
 type GitCredentialProvider func(context.Context, string) (GitCredentials, error)
+
+// OCICredentials contains authentication credentials for an OCI Helm registry.
+type OCICredentials struct {
+	Username     string
+	Password     string
+	RefreshToken string
+	AccessToken  string
+}
+
+// OCICredentialProvider retrieves credentials for a specific OCI registry host.
+type OCICredentialProvider func(context.Context, string) (OCICredentials, error)
+
+// HTTPCredentials contains authentication credentials for a private HTTPS dependency source.
+type HTTPCredentials struct {
+	Username    string
+	Password    string
+	BearerToken string
+}
+
+// HTTPCredentialProvider retrieves credentials for a specific HTTPS dependency URL.
+type HTTPCredentialProvider func(context.Context, string) (HTTPCredentials, error)
 
 type moduleLoader struct {
 	//nolint:containedctx // Contextはモジュール評価とAdapter呼び出しの間で共有します。

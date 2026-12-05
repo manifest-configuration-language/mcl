@@ -216,6 +216,42 @@ func (lock *Lock) SetGitCredentialProvider(provider GitCredentialProvider) {
 	}
 }
 
+// SetOCICredentialProvider configures credentials for OCI Helm chart registries loaded by this lock.
+func (lock *Lock) SetOCICredentialProvider(provider OCICredentialProvider) {
+	if provider == nil {
+		lock.ociChartFetcher = fetchOCIChart
+
+		return
+	}
+	lock.ociChartFetcher = func(ctx context.Context, source, version string) ([]byte, ociChartLock, error) {
+		return fetchOCIChartWithCredentials(ctx, source, version, provider)
+	}
+}
+
+// HTTPCredentials contains authentication credentials for an HTTPS dependency request.
+// When BearerToken is non-empty, Authorization: Bearer <BearerToken> is sent;
+// otherwise, Username/Password are sent using HTTP Basic authentication.
+type HTTPCredentials struct {
+	Username    string
+	Password    string
+	BearerToken string
+}
+
+// HTTPCredentialProvider retrieves credentials for a specific HTTPS dependency URL.
+type HTTPCredentialProvider func(context.Context, string) (HTTPCredentials, error)
+
+// SetHTTPCredentialProvider configures credentials for HTTPS manifests, schemas, and Helm repositories loaded by this lock.
+func (lock *Lock) SetHTTPCredentialProvider(provider HTTPCredentialProvider) {
+	if provider == nil {
+		lock.remoteFetcher = fetchRemote
+
+		return
+	}
+	lock.remoteFetcher = func(ctx context.Context, source, category string) ([]byte, error) {
+		return fetchRemoteWithCredentials(ctx, source, category, provider)
+	}
+}
+
 // SetCacheDirectory configures a shared filesystem directory for digest-addressed dependency content.
 // An empty directory keeps the project-local cache, while a configured directory must be absolute.
 func (lock *Lock) SetCacheDirectory(directory string) error {
@@ -947,9 +983,20 @@ func (lock *Lock) pruneCache(filesystem *rootFilesystem, cacheRoot, keepDigest s
 }
 
 func fetchRemote(ctx context.Context, source, category string) ([]byte, error) {
-	transport, err := netpolicy.NewExternalHTTPTransport()
-	if err != nil {
-		return nil, err
+	return fetchRemoteWithCredentials(ctx, source, category, nil)
+}
+
+func fetchRemoteWithCredentials(ctx context.Context, source, category string, provider HTTPCredentialProvider) ([]byte, error) {
+	return fetchRemoteWithCredentialsAndTransport(ctx, source, category, provider, nil)
+}
+
+func fetchRemoteWithCredentialsAndTransport(ctx context.Context, source, category string, provider HTTPCredentialProvider, transport http.RoundTripper) ([]byte, error) {
+	if transport == nil {
+		var err error
+		transport, err = netpolicy.NewExternalHTTPTransport()
+		if err != nil {
+			return nil, err
+		}
 	}
 	if token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); token != "" {
 		if data, handled, err := fetchGitHubReleaseAsset(ctx, source, token, transport, githubAPIBaseURL, remoteResponseLimit(category)); handled {
@@ -957,13 +1004,33 @@ func fetchRemote(ctx context.Context, source, category string) ([]byte, error) {
 		}
 	}
 	client := &http.Client{
-		Transport:     transport,
-		Timeout:       30 * time.Second,
-		CheckRedirect: checkRemoteRedirect,
+		Transport: transport,
+		Timeout:   30 * time.Second,
+		CheckRedirect: func(request *http.Request, via []*http.Request) error {
+			if err := checkRemoteRedirect(request, via); err != nil {
+				return err
+			}
+			if len(via) > 0 && request.URL.Host != via[0].URL.Host {
+				request.Header.Del("Authorization")
+			}
+
+			return nil
+		},
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create %s request: %w", category, err)
+	}
+	if provider != nil {
+		credentials, err := provider(ctx, source)
+		if err != nil {
+			return nil, fmt.Errorf("get %s credentials for %q: %w", category, source, err)
+		}
+		if credentials.BearerToken != "" {
+			request.Header.Set("Authorization", "Bearer "+credentials.BearerToken)
+		} else if credentials.Username != "" || credentials.Password != "" {
+			request.SetBasicAuth(credentials.Username, credentials.Password)
+		}
 	}
 	response, err := client.Do(request)
 	if err != nil {

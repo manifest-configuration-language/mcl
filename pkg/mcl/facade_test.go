@@ -577,3 +577,89 @@ func sha256Hex(data []byte) string {
 
 	return hex.EncodeToString(sum[:])
 }
+
+func TestFacadeHTTPCredentialProviderAndCacheMaxBytes(t *testing.T) {
+	const bearerToken = "facade-secret-bearer-token"
+	const manifestYAML = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: private-cm
+data:
+  key: value
+`
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Header.Get("Authorization") != "Bearer "+bearerToken {
+			writer.WriteHeader(http.StatusUnauthorized)
+
+			return
+		}
+		_, _ = writer.Write([]byte(manifestYAML))
+	}))
+	t.Cleanup(server.Close)
+
+	parsedURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, port, err := net.SplitHostPort(parsedURL.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	if err := os.WriteFile(caPath, caPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MCL_DANGEROUS_ALLOWED_PRIVATE_DESTINATIONS", host+"/32:"+port)
+	t.Setenv("MCL_EXTERNAL_CA_FILE", caPath)
+
+	root := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "shared-cache")
+	entryPath := filepath.Join(root, "main.mcl")
+	if err := os.WriteFile(filepath.Join(root, "mcl.toml"), []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source := "import \"std:manifest\" as manifest\nlet docs = manifest.load(\"" + server.URL + "/manifest.yaml\")\nemit each docs\n"
+	if err := os.WriteFile(entryPath, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mcl.UpdateLock(t.Context(), mcl.UpdateLockRequest{
+		Input: mcl.FileInput{Path: entryPath},
+	}); err == nil {
+		t.Fatal("UpdateLock() succeeded without HTTPCredentialProvider")
+	}
+
+	opts := mcl.EvaluationOptions{
+		CacheDirectory: cacheDir,
+		CacheMaxBytes:  1024 * 1024,
+		HTTPCredentialProvider: func(_ context.Context, target string) (mcl.HTTPCredentials, error) {
+			if target != server.URL+"/manifest.yaml" {
+				t.Fatalf("HTTPCredentialProvider target = %q", target)
+			}
+
+			return mcl.HTTPCredentials{BearerToken: bearerToken}, nil
+		},
+	}
+	if err := mcl.UpdateLock(t.Context(), mcl.UpdateLockRequest{
+		Input:   mcl.FileInput{Path: entryPath},
+		Options: opts,
+	}); err != nil {
+		t.Fatalf("UpdateLock() with HTTPCredentialProvider error = %v", err)
+	}
+
+	if err := os.RemoveAll(cacheDir); err != nil {
+		t.Fatal(err)
+	}
+	res, err := mcl.Evaluate(t.Context(), mcl.EvaluationRequest{
+		Input:          mcl.FileInput{Path: entryPath},
+		Options:        opts,
+		DependencyMode: mcl.DependencyModeLockedFetch,
+	})
+	if err != nil {
+		t.Fatalf("Evaluate(LockedFetch) with HTTPCredentialProvider error = %v", err)
+	}
+	if len(res.Bundle.Artifacts) != 1 {
+		t.Fatalf("Artifacts = %d, want 1", len(res.Bundle.Artifacts))
+	}
+}

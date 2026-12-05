@@ -49,6 +49,18 @@ type GitCredentials = engine.GitCredentials
 // GitCredentialProvider retrieves credentials for a specific HTTPS Git source.
 type GitCredentialProvider = engine.GitCredentialProvider
 
+// OCICredentials contains credentials for an OCI Helm registry.
+type OCICredentials = engine.OCICredentials
+
+// OCICredentialProvider retrieves credentials for a specific OCI registry host.
+type OCICredentialProvider = engine.OCICredentialProvider
+
+// HTTPCredentials contains credentials for a private HTTPS dependency source.
+type HTTPCredentials = engine.HTTPCredentials
+
+// HTTPCredentialProvider retrieves credentials for a specific HTTPS dependency URL.
+type HTTPCredentialProvider = engine.HTTPCredentialProvider
+
 type ParameterSource = engine.ParameterSource
 
 type ParameterLocation = engine.ParameterLocation

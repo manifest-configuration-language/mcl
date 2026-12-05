@@ -396,6 +396,29 @@ func openEvaluationDependencies(ctx context.Context, root string, files *project
 			return dependency.GitCredentials{Username: credentials.Username, Password: credentials.Password}, err
 		})
 	}
+	if options.OCICredentialProvider != nil {
+		dependencies.SetOCICredentialProvider(func(ctx context.Context, registry string) (dependency.OCICredentials, error) {
+			credentials, err := options.OCICredentialProvider(ctx, registry)
+
+			return dependency.OCICredentials{
+				Username:     credentials.Username,
+				Password:     credentials.Password,
+				RefreshToken: credentials.RefreshToken,
+				AccessToken:  credentials.AccessToken,
+			}, err
+		})
+	}
+	if options.HTTPCredentialProvider != nil {
+		dependencies.SetHTTPCredentialProvider(func(ctx context.Context, source string) (dependency.HTTPCredentials, error) {
+			credentials, err := options.HTTPCredentialProvider(ctx, source)
+
+			return dependency.HTTPCredentials{
+				Username:    credentials.Username,
+				Password:    credentials.Password,
+				BearerToken: credentials.BearerToken,
+			}, err
+		})
+	}
 
 	return dependencies, nil
 }

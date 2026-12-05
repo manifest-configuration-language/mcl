@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	orascontent "oras.land/oras-go/v2/content"
 	"oras.land/oras-go/v2/registry/remote"
 	"oras.land/oras-go/v2/registry/remote/auth"
+	"oras.land/oras-go/v2/registry/remote/credentials"
 )
 
 const (
@@ -59,7 +61,26 @@ func ValidateOCIChartSource(source string) error {
 	return nil
 }
 
+// OCICredentials contains authentication credentials for an OCI registry.
+type OCICredentials struct {
+	Username     string
+	Password     string
+	RefreshToken string
+	AccessToken  string
+}
+
+// OCICredentialProvider retrieves credentials for a specific OCI registry host.
+type OCICredentialProvider func(context.Context, string) (OCICredentials, error)
+
 func fetchOCIChart(ctx context.Context, source, version string) ([]byte, ociChartLock, error) {
+	return fetchOCIChartWithCredentials(ctx, source, version, nil)
+}
+
+func fetchOCIChartWithCredentials(ctx context.Context, source, version string, provider OCICredentialProvider) ([]byte, ociChartLock, error) {
+	return fetchOCIChartWithCredentialsAndTransport(ctx, source, version, provider, nil)
+}
+
+func fetchOCIChartWithCredentialsAndTransport(ctx context.Context, source, version string, provider OCICredentialProvider, baseTransport http.RoundTripper) ([]byte, ociChartLock, error) {
 	var empty ociChartLock
 	if err := ValidateOCIChartSource(source); err != nil {
 		return nil, empty, err
@@ -67,27 +88,34 @@ func fetchOCIChart(ctx context.Context, source, version string) ([]byte, ociChar
 	if version == "" || strings.ContainsAny(version, "/:@") {
 		return nil, empty, fmt.Errorf("invalid OCI Helm Chart version %q", version)
 	}
-	transport, err := netpolicy.NewExternalHTTPTransport()
-	if err != nil {
-		return nil, empty, err
+	if baseTransport == nil {
+		var err error
+		baseTransport, err = netpolicy.NewExternalHTTPTransport()
+		if err != nil {
+			return nil, empty, err
+		}
 	}
 	client := &http.Client{
-		Transport: httpsOnlyTransport{base: transport},
+		Transport: httpsOnlyTransport{base: baseTransport},
 		Timeout:   30 * time.Second,
-		CheckRedirect: func(request *http.Request, _ []*http.Request) error {
+		CheckRedirect: func(request *http.Request, via []*http.Request) error {
+			if len(via) >= maxRemoteRedirects {
+				return errors.New("OCI registry exceeds the redirect limit")
+			}
 			if request.URL.Scheme != schemeHTTPS {
 				return errors.New("OCI registry redirects must use HTTPS")
+			}
+			if len(via) > 0 && request.URL.Host != via[0].URL.Host {
+				request.Header.Del("Authorization")
 			}
 
 			return nil
 		},
 	}
 	credentialClient := &auth.Client{
-		Client: client,
-		Credential: func(context.Context, string) (auth.Credential, error) {
-			return auth.EmptyCredential, nil
-		},
-		Cache: auth.NewCache(),
+		Client:     client,
+		Credential: ociCredentialLookup(provider),
+		Cache:      auth.NewCache(),
 	}
 	repository, err := remote.NewRepository(strings.TrimPrefix(source, "oci://"))
 	if err != nil {
@@ -168,4 +196,64 @@ func readOCIContent(reader io.ReadCloser, descriptor v1.Descriptor, label string
 	}
 
 	return data, nil
+}
+
+func ociCredentialLookup(provider OCICredentialProvider) auth.CredentialFunc {
+	return func(ctx context.Context, registryHost string) (auth.Credential, error) {
+		if provider != nil {
+			creds, err := provider(ctx, registryHost)
+			if err != nil {
+				return auth.EmptyCredential, fmt.Errorf("get OCI registry credentials for %q: %w", registryHost, err)
+			}
+			if creds.Username != "" || creds.Password != "" || creds.RefreshToken != "" || creds.AccessToken != "" {
+				return auth.Credential{
+					Username:     creds.Username,
+					Password:     creds.Password,
+					RefreshToken: creds.RefreshToken,
+					AccessToken:  creds.AccessToken,
+				}, nil
+			}
+		}
+		store, err := defaultOCICredentialStore()
+		if err != nil {
+			return auth.EmptyCredential, err
+		}
+		if store == nil {
+			return auth.EmptyCredential, nil
+		}
+		credential, err := store.Get(ctx, registryHost)
+		if err != nil {
+			return auth.EmptyCredential, fmt.Errorf("resolve OCI registry credentials for %q: %w", registryHost, err)
+		}
+
+		return credential, nil
+	}
+}
+
+func defaultOCICredentialStore() (credentials.Store, error) {
+	var stores []credentials.Store
+	if helmConfig := strings.TrimSpace(os.Getenv("HELM_REGISTRY_CONFIG")); helmConfig != "" {
+		helmStore, err := credentials.NewStore(helmConfig, credentials.StoreOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("load Helm registry configuration: %w", err)
+		}
+		stores = append(stores, helmStore)
+	}
+	dockerConfig := strings.TrimSpace(os.Getenv("DOCKER_CONFIG"))
+	dockerStore, err := credentials.NewStoreFromDocker(credentials.StoreOptions{})
+	if err != nil {
+		if dockerConfig != "" {
+			return nil, fmt.Errorf("load Docker registry configuration: %w", err)
+		}
+	} else {
+		stores = append(stores, dockerStore)
+	}
+	switch len(stores) {
+	case 0:
+		return nil, nil
+	case 1:
+		return stores[0], nil
+	default:
+		return credentials.NewStoreWithFallbacks(stores[0], stores[1:]...), nil
+	}
 }
