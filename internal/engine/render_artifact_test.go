@@ -66,12 +66,16 @@ func TestLifecyclePriorityUsesSignedInt64Range(t *testing.T) {
 		want     int64
 		wantErr  bool
 	}{
+		{priority: "-2147483648", want: -1 << 31},
+		{priority: "2147483647", want: 1<<31 - 1},
+		{priority: "-2147483649", want: (-1 << 31) - 1},
+		{priority: "2147483648", want: 1 << 31},
 		{priority: "-9223372036854775808", want: -1 << 63},
 		{priority: "9223372036854775807", want: 1<<63 - 1},
 		{priority: "-9223372036854775809", wantErr: true},
 		{priority: "9223372036854775808", wantErr: true},
 	} {
-		t.Run(test.priority, func(t *testing.T) {
+		t.Run("attach/"+test.priority, func(t *testing.T) {
 			t.Parallel()
 
 			source := `let hook = lifecycle.attach({apiVersion: "v1", kind: "ConfigMap", metadata: {name: "sample"}}, ["before.create"], ` + test.priority + `, false, [])
@@ -90,6 +94,35 @@ emit hook
 			bundle := evaluated.Bundle
 			if got := bundle.Artifacts[0].Lifecycle.Priority; got != test.want {
 				t.Fatalf("priority = %d, want %d", got, test.want)
+			}
+		})
+
+		t.Run("helm/"+test.priority, func(t *testing.T) {
+			t.Parallel()
+
+			root := filepath.Clean(t.TempDir())
+			files := fstest.MapFS{
+				"chart/Chart.yaml": &fstest.MapFile{Data: []byte("apiVersion: v2\nname: app\nversion: 1.0.0\n")},
+				"chart/templates/hook.yaml": &fstest.MapFile{Data: []byte(
+					"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: sample\n  annotations:\n    helm.sh/hook: pre-install\n    helm.sh/hook-weight: \"" + test.priority + "\"\n",
+				)},
+			}
+			source := `import "std:helm" as helm
+let resources = helm.render("chart", {releaseName: "sample", namespace: "default", kubeVersion: "1.36.0", apiVersions: ["v1"]})
+emit resources
+`
+			evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: "main.mcl", FS: files, Source: new(source)}})
+			if test.wantErr {
+				if err == nil {
+					t.Fatal("Evaluate() succeeded for an out-of-range helm.sh/hook-weight")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := evaluated.Bundle.Artifacts[0].Lifecycle.Priority; got != test.want {
+				t.Fatalf("helm priority = %d, want %d", got, test.want)
 			}
 		})
 	}
