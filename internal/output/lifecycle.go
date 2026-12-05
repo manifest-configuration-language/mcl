@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -45,9 +46,11 @@ type BundleOutputPlan struct {
 	scopes               kubernetes.ScopeIndex
 	scopeErr             error
 	destinationNamespace string
+	outputLimit          int64
 	validated            map[string]bool
 	validatedAll         bool
-	rendered             map[string][]byte
+	renderedYAML         map[string][]byte
+	renderedJSON         map[string][]byte
 }
 
 type indexedArtifact struct {
@@ -97,8 +100,10 @@ func NewBundleOutputPlan(artifacts []value.Artifact, scopes kubernetes.ScopeInde
 		lifecycleErr:   ValidateLifecycleMetadata(artifacts),
 		scopes:         scopes,
 		scopeErr:       scopeErr,
+		outputLimit:    DefaultMaxOutputBytes,
 		validated:      make(map[string]bool),
-		rendered:       make(map[string][]byte),
+		renderedYAML:   make(map[string][]byte),
+		renderedJSON:   make(map[string][]byte),
 	}
 	for index, artifact := range artifacts {
 		seenPhases := make(map[string]bool, len(artifact.Lifecycle.Events))
@@ -134,9 +139,27 @@ func (plan *BundleOutputPlan) WithDestinationNamespace(namespace string) *Bundle
 	plan.destinationNamespace = namespace
 	plan.validated = make(map[string]bool)
 	plan.validatedAll = false
-	plan.rendered = make(map[string][]byte)
+	plan.renderedYAML = make(map[string][]byte)
+	plan.renderedJSON = make(map[string][]byte)
 
 	return plan
+}
+
+// WithOutputLimit sets the encoded byte budget for rendered payloads and operations.
+// A negative value restores DefaultMaxOutputBytes. It discards earlier rendered caches.
+func (plan *BundleOutputPlan) WithOutputLimit(limit int64) *BundleOutputPlan {
+	if limit < 0 {
+		limit = DefaultMaxOutputBytes
+	}
+	plan.outputLimit = limit
+	plan.renderedYAML = make(map[string][]byte)
+	plan.renderedJSON = make(map[string][]byte)
+
+	return plan
+}
+
+func (plan *BundleOutputPlan) newOutputBudget() *outputBudget {
+	return newOutputBudget(plan.outputLimit)
 }
 
 func (plan *BundleOutputPlan) Validate() error {
@@ -156,6 +179,38 @@ func (plan *BundleOutputPlan) Validate() error {
 }
 
 func (plan *BundleOutputPlan) RenderPhase(phase string) ([]byte, error) {
+	rendered, err := plan.renderPhaseYAML(phase)
+	if err != nil {
+		return nil, err
+	}
+
+	return append([]byte{}, rendered...), nil
+}
+
+func (plan *BundleOutputPlan) RenderPhaseJSON(phase string) ([]byte, error) {
+	rendered, err := plan.renderPhaseJSON(phase)
+	if err != nil {
+		return nil, err
+	}
+
+	return append([]byte{}, rendered...), nil
+}
+
+func (plan *BundleOutputPlan) RenderPhaseWithSourceMap(phase string) ([]byte, ManifestSourceMap, error) {
+	rendered, err := plan.renderPhaseYAML(phase)
+	if err != nil {
+		return nil, ManifestSourceMap{}, err
+	}
+	artifacts := artifactsForPhase(plan.phaseArtifacts[phase])
+	sourceMap, err := ManifestSourceMapForArtifacts(rendered, artifacts)
+	if err != nil {
+		return nil, ManifestSourceMap{}, err
+	}
+
+	return append([]byte{}, rendered...), sourceMap, nil
+}
+
+func (plan *BundleOutputPlan) renderPhaseYAML(phase string) ([]byte, error) {
 	if !ValidLifecycleEvent(phase) {
 		return nil, fmt.Errorf("unknown output phase %q", phase)
 	}
@@ -165,33 +220,35 @@ func (plan *BundleOutputPlan) RenderPhase(phase string) ([]byte, error) {
 	if len(plan.phaseArtifacts[phase]) == 0 {
 		return []byte{}, nil
 	}
-	return append([]byte{}, plan.rendered[phase]...), nil
+	if rendered, ok := plan.renderedYAML[phase]; ok {
+		return rendered, nil
+	}
+	rendered, err := renderArtifactsWithBudget(artifactsForPhase(plan.phaseArtifacts[phase]), plan.newOutputBudget())
+	if err != nil {
+		return nil, err
+	}
+	plan.renderedYAML[phase] = rendered
+
+	return rendered, nil
 }
 
-func (plan *BundleOutputPlan) RenderPhaseJSON(phase string) ([]byte, error) {
+func (plan *BundleOutputPlan) renderPhaseJSON(phase string) ([]byte, error) {
 	if !ValidLifecycleEvent(phase) {
 		return nil, fmt.Errorf("unknown output phase %q", phase)
 	}
 	if err := plan.validatePhase(phase); err != nil {
 		return nil, err
 	}
-	return RenderArtifactsJSON(artifactsForPhase(plan.phaseArtifacts[phase]))
-}
-
-func (plan *BundleOutputPlan) RenderPhaseWithSourceMap(phase string) ([]byte, ManifestSourceMap, error) {
-	if !ValidLifecycleEvent(phase) {
-		return nil, ManifestSourceMap{}, fmt.Errorf("unknown output phase %q", phase)
+	if rendered, ok := plan.renderedJSON[phase]; ok {
+		return rendered, nil
 	}
-	if err := plan.validatePhase(phase); err != nil {
-		return nil, ManifestSourceMap{}, err
-	}
-	rendered := append([]byte{}, plan.rendered[phase]...)
-	artifacts := artifactsForPhase(plan.phaseArtifacts[phase])
-	sourceMap, err := ManifestSourceMapForArtifacts(rendered, artifacts)
+	rendered, err := renderArtifactsJSONWithBudget(artifactsForPhase(plan.phaseArtifacts[phase]), plan.newOutputBudget())
 	if err != nil {
-		return nil, ManifestSourceMap{}, err
+		return nil, err
 	}
-	return rendered, sourceMap, nil
+	plan.renderedJSON[phase] = rendered
+
+	return rendered, nil
 }
 
 func (plan *BundleOutputPlan) validatePhase(phase string) error {
@@ -208,11 +265,6 @@ func (plan *BundleOutputPlan) validatePhase(phase string) error {
 	if err := validatePhaseArtifacts(artifacts, plan.scopes, plan.destinationNamespace); err != nil {
 		return err
 	}
-	output, err := RenderArtifacts(artifactsForPhase(artifacts))
-	if err != nil {
-		return err
-	}
-	plan.rendered[phase] = output
 	plan.validated[phase] = true
 	return nil
 }
@@ -220,8 +272,11 @@ func (plan *BundleOutputPlan) validatePhase(phase string) error {
 func validatePhaseArtifacts(artifacts []indexedArtifact, scopes kubernetes.ScopeIndex, destinationNamespace string) error {
 	values := make([]value.Artifact, len(artifacts))
 	for index, artifact := range artifacts {
-		if artifact.artifact.Value.Kind == value.List {
+		if nodeContents(artifact.artifact.Value).Kind == value.List {
 			return fmt.Errorf("artifact %d is a List; Kubernetes output requires separate resources, use `emit each`", artifact.index+1)
+		}
+		if err := ValidateOutputValue(artifact.artifact.Value); err != nil {
+			return fmt.Errorf("artifact %d: %w", artifact.index+1, err)
 		}
 		values[index] = artifact.artifact
 	}
@@ -245,9 +300,14 @@ func (plan *BundleOutputPlan) RenderPhaseArtifacts(phase string) ([]RenderedArti
 	}
 	indexed := plan.phaseArtifacts[phase]
 	result := make([]RenderedArtifact, 0, len(indexed))
+	budget := plan.newOutputBudget()
 	for _, artifact := range indexed {
 		var resource bytes.Buffer
-		if err := AppendJSONValue(&resource, artifact.artifact.Value); err != nil {
+		if err := appendJSONValueWithBudget(&resource, artifact.artifact.Value, budget); err != nil {
+			if errors.Is(err, ErrOutputLimitExceeded) {
+				return nil, outputSourceDiagnostic(artifact.artifact.Value, err)
+			}
+
 			return nil, fmt.Errorf("render artifact %d as JSON: %w", artifact.index+1, err)
 		}
 		lifecycle := artifact.artifact.Lifecycle
@@ -314,6 +374,7 @@ func (plan *BundleOutputPlan) renderOperation(operation, format string) ([]Rende
 	}
 	files := make([]RenderedFile, 0, len(phaseGroups)+1)
 	documents := make(map[int][]lifecycleDocumentReference, len(plan.artifacts))
+	budget := plan.newOutputBudget()
 	for _, name := range []string{bootstrapFile, beforeFile, mainFile, afterFile, verifyFile} {
 		var chunks [][]byte
 		var operationArtifacts []indexedArtifact
@@ -322,24 +383,40 @@ func (plan *BundleOutputPlan) renderOperation(operation, format string) ([]Rende
 			if err := plan.validatePhase(phase); err != nil {
 				return nil, err
 			}
-			artifacts, chunk := plan.phaseArtifacts[phase], plan.rendered[phase]
-			if len(chunk) != 0 {
-				if format == "yaml" {
-					chunks = append(chunks, chunk)
-				} else {
-					operationArtifacts = append(operationArtifacts, artifacts...)
+			artifacts := plan.phaseArtifacts[phase]
+			if len(artifacts) == 0 {
+				continue
+			}
+			if format == "yaml" {
+				chunk, err := plan.renderPhaseYAML(phase)
+				if err != nil {
+					return nil, err
 				}
-				for _, artifact := range artifacts {
-					document++
-					documents[artifact.index] = append(documents[artifact.index], lifecycleDocumentReference{File: name, Document: document})
+				if len(chunk) != 0 {
+					chunks = append(chunks, chunk)
 				}
 			}
+			operationArtifacts = append(operationArtifacts, artifacts...)
+			for _, artifact := range artifacts {
+				document++
+				documents[artifact.index] = append(documents[artifact.index], lifecycleDocumentReference{File: name, Document: document})
+			}
 		}
-		content := combineYAMLDocuments(chunks)
+		var content []byte
 		if format == "json" {
 			var err error
-			content, err = RenderArtifactsJSON(artifactsForPhase(operationArtifacts))
+			content, err = renderArtifactsJSONWithBudget(artifactsForPhase(operationArtifacts), budget)
 			if err != nil {
+				return nil, err
+			}
+		} else {
+			var err error
+			content, err = combineYAMLDocumentsWithBudget(chunks, budget)
+			if err != nil {
+				if len(operationArtifacts) > 0 {
+					return nil, outputSourceDiagnostic(operationArtifacts[len(operationArtifacts)-1].artifact.Value, err)
+				}
+
 				return nil, err
 			}
 		}
@@ -361,15 +438,19 @@ func (plan *BundleOutputPlan) renderOperation(operation, format string) ([]Rende
 		cleanup := append([]string{}, artifact.Lifecycle.Cleanup...)
 		metadata.Artifacts = append(metadata.Artifacts, lifecycleArtifactRecord{Index: index, Events: slices.Clone(artifact.Lifecycle.Events), Priority: strconv.FormatInt(artifact.Lifecycle.Priority, 10), Cleanup: cleanup, Wait: artifact.Lifecycle.Wait, Origin: artifact.Lifecycle.Origin, Documents: documents[index]})
 	}
-	data, err := json.Marshal(metadata)
-	if err != nil {
+	var lifecycleContent bytes.Buffer
+	lifecycleWriter := &limitedWriter{target: &lifecycleContent, budget: budget}
+	if err := json.MarshalWrite(lifecycleWriter, metadata, jsontext.WithIndent("  ")); err != nil {
+		if errors.Is(err, ErrOutputLimitExceeded) {
+			return nil, err
+		}
+
 		return nil, fmt.Errorf("encode lifecycle metadata: %w", err)
 	}
-	formatted := jsontext.Value(data)
-	if err := formatted.Indent(jsontext.WithIndent("  ")); err != nil {
-		return nil, fmt.Errorf("format lifecycle metadata: %w", err)
+	if err := lifecycleWriter.WriteByte('\n'); err != nil {
+		return nil, err
 	}
-	files = append(files, RenderedFile{Name: "lifecycle.json", Content: append(formatted, '\n')})
+	files = append(files, RenderedFile{Name: "lifecycle.json", Content: lifecycleContent.Bytes()})
 	return files, nil
 }
 
@@ -435,18 +516,26 @@ func ValidOperation(operation string) bool {
 	}
 }
 
-func combineYAMLDocuments(chunks [][]byte) []byte {
+func combineYAMLDocumentsWithBudget(chunks [][]byte, budget *outputBudget) ([]byte, error) {
 	var output bytes.Buffer
+	writer := &limitedWriter{target: &output, budget: budget}
 	for _, chunk := range chunks {
 		trimmed := bytes.TrimSpace(chunk)
 		if len(trimmed) == 0 {
 			continue
 		}
 		if output.Len() > 0 {
-			output.WriteString("\n---\n")
+			if _, err := writer.Write([]byte("\n---\n")); err != nil {
+				return nil, err
+			}
 		}
-		output.Write(trimmed)
-		output.WriteByte('\n')
+		if _, err := writer.Write(trimmed); err != nil {
+			return nil, err
+		}
+		if err := writer.WriteByte('\n'); err != nil {
+			return nil, err
+		}
 	}
-	return output.Bytes()
+
+	return output.Bytes(), nil
 }
