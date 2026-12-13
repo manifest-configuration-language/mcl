@@ -158,7 +158,7 @@ func run(ctx context.Context, args []string) error {
 		args = append([]string{"version"}, args[1:]...)
 	}
 
-	return newRootCommand(args).ExecuteContext(ctx)
+	return newRootCommand(args).ExecuteContext(ctx) //nolint:contextcheck // Cobra propagates ctx to each RunE via command.Context(), not through the constructor.
 }
 
 func newRootCommand(args []string) *cobra.Command {
