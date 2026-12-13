@@ -1,3 +1,5 @@
+import "std:lifecycle" as lifecycle
+
 let deployment =
   apiVersion: "apps/v1"
   kind: "Deployment"
@@ -17,18 +19,15 @@ let deployment =
           - name: "api"
             image: "example.test.walnuts.dev/api:v1"
 
-let events =
-  - "before.create"
-  - "after.delete"
-let cleanup =
-  - "on-success"
+let hooks: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+    - "after.delete"
+  priority: 10
+  wait: false
+  cleanup:
+    - "on-success"
 
-let managedDeployment = lifecycle.attach(
-  deployment,
-  events,
-  10,
-  false,
-  cleanup,
-)
+let managedDeployment = lifecycle.attach(deployment, hooks)
 
 emit managedDeployment

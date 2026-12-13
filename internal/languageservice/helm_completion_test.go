@@ -13,7 +13,7 @@ func TestCompletionOffersHelmRenderOptions(t *testing.T) {
 let second = helm.render("second", { })`
 	lines := strings.Split(source, "\n")
 	character := strings.Index(lines[1], "{") + 1
-	items := CompletionForSource(source, 1, character, "")
+	items := CompletionForSource("import \"std:helm\" as helm\n"+source, 2, character, "")
 	got := make(map[string]CompletionItem, len(items))
 	for _, item := range items {
 		got[item.Label] = item
@@ -38,7 +38,7 @@ func TestCompletionOmitsExistingHelmRenderOptions(t *testing.T) {
 	t.Parallel()
 	source := `let resources = helm.render("chart", {releaseName: "sample", })`
 	character := strings.Index(source, ",") + 1
-	items := CompletionForSource(source, 0, character, "")
+	items := CompletionForSource("import \"std:helm\" as helm\n"+source, 1, character, "")
 	for _, item := range items {
 		if item.Label == testHelmRenderReleaseName {
 			t.Fatal("completion included the already-specified releaseName option")
@@ -50,7 +50,7 @@ func TestCompletionDoesNotRepeatExistingHelmRenderAssignment(t *testing.T) {
 	t.Parallel()
 	source := `let resources = helm.render("chart", {re: null})`
 	character := strings.Index(source, "re: null") + 2
-	items := CompletionForSource(source, 0, character, "")
+	items := CompletionForSource("import \"std:helm\" as helm\n"+source, 1, character, "")
 	found := false
 	for _, item := range items {
 		if item.Label == testHelmRenderReleaseName {
@@ -69,10 +69,25 @@ func TestCompletionDoesNotOfferHelmRenderOptionsInsideValues(t *testing.T) {
 	t.Parallel()
 	source := `let resources = helm.render("chart", {values: {re: null}})`
 	character := strings.Index(source, "re: null") + 2
-	items := CompletionForSource(source, 0, character, "")
+	items := CompletionForSource("import \"std:helm\" as helm\n"+source, 1, character, "")
 	for _, item := range items {
 		if item.Label == "releaseName" || item.Label == "revision" {
 			t.Fatalf("completion inside values included Helm render option %q", item.Label)
+		}
+	}
+}
+
+func TestLifecycleOptionsUseResolvedModuleAndSignature(t *testing.T) {
+	t.Parallel()
+	line := "emit hooks.attach(resource, {events: [], })"
+	for _, module := range []string{"std:lifecycle", "std:manifest"} {
+		items := CompletionForSource("import \""+module+"\" as hooks\n"+line, 1, strings.Index(line, "}"), "")
+		found := map[string]string{}
+		for _, item := range items {
+			found[item.Label] = item.Detail
+		}
+		if _, ok := found["events"]; ok || (found["wait"] == "Bool" && found["priority"] == "Int" && strings.Contains(found["cleanup"], "List<")) != (module == "std:lifecycle") {
+			t.Fatalf("%s options: %v", module, found)
 		}
 	}
 }

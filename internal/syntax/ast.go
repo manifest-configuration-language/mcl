@@ -31,10 +31,12 @@ type ImportDeclaration struct {
 
 type TypeDeclaration struct {
 	NodeMetadata
-	Name     string
-	Exported bool
-	TypeSpec *TypeExpr
-	NameSpan SourceSpan
+	Name           string
+	Exported       bool
+	TypeSpec       *TypeExpr
+	Constraint     string
+	ConstraintSpan SourceSpan
+	NameSpan       SourceSpan
 }
 
 type RuleDeclaration struct {
@@ -98,6 +100,7 @@ type RuleParameter struct {
 }
 
 type RuleRequirement struct {
+	HeaderSpan SourceSpan
 	Expression Expr
 	Source     string
 	Message    string

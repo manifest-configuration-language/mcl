@@ -1,0 +1,2 @@
+emit x
+validate each descendants(output, Int) using r

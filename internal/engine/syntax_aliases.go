@@ -20,7 +20,6 @@ type (
 	ListExpr              = syntax.ListExpr
 	MapExpr               = syntax.MapExpr
 	ReferenceExpr         = syntax.ReferenceExpr
-	OptionalReferenceExpr = syntax.OptionalReferenceExpr
 	PathExpr              = syntax.PathExpr
 	CallExpr              = syntax.CallExpr
 	BinaryExpr            = syntax.BinaryExpr
@@ -29,6 +28,8 @@ type (
 	LambdaExpr            = syntax.LambdaExpr
 	DeferredReferenceExpr = syntax.DeferredReferenceExpr
 	ConditionalExpr       = syntax.ConditionalExpr
+	MatchExpr             = syntax.MatchExpr
+	MatchCase             = syntax.MatchCase
 	ForExpr               = syntax.ForExpr
 	NodeExpr              = syntax.NodeExpr
 	OverlayExpr           = syntax.OverlayExpr
@@ -64,8 +65,6 @@ func isNilExpr(expression Expr) bool {
 		return expression == nil
 	case *ReferenceExpr:
 		return expression == nil
-	case *OptionalReferenceExpr:
-		return expression == nil
 	case *PathExpr:
 		return expression == nil
 	case *CallExpr:
@@ -81,6 +80,8 @@ func isNilExpr(expression Expr) bool {
 	case *DeferredReferenceExpr:
 		return expression == nil
 	case *ConditionalExpr:
+		return expression == nil
+	case *MatchExpr:
 		return expression == nil
 	case *ForExpr:
 		return expression == nil

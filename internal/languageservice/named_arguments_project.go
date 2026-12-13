@@ -100,7 +100,7 @@ func namedArgumentReferencesForSnapshot(sourcePath string, index *SemanticIndex,
 				continue
 			}
 			for _, parameter := range function.Function.Parameters {
-				if parameter.Name == name {
+				if parameter.Default != nil && parameter.Name == name {
 					references = append(references, ProjectNamedArgumentReference{
 						Name: name, Path: sourcePath, Span: call.ArgumentNameSpans[argumentIndex],
 						DeclarationPath: module.path, Declaration: parameter.Span,

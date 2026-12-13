@@ -65,6 +65,7 @@ type typedNodeItem struct {
 }
 
 type typedNodeMapEntry struct {
+	replace       bool
 	key           string
 	keySpan       SourceSpan
 	keyExpression typedNodeChild
@@ -106,6 +107,11 @@ type typedNode struct {
 	paramSpans        []SourceSpan
 	lambdaTyping      *LambdaTyping
 	paths             []string
+	removalPaths      [][]string
+	optional          bool
+	optionalField     bool
+	nullableFields    []bool
+	chain             bool
 }
 
 func (node typedNode) hasGeneric() bool {
@@ -191,9 +197,6 @@ func (unit *typedUnit) nodePtr(id ExprID) (*typedNode, bool) {
 }
 
 func analysisFactsHasLambdaTypeVariable(facts TypeAnalysisFacts) bool {
-	if facts.Replacement != nil && containsLambdaTypeVariableType(*facts.Replacement) {
-		return true
-	}
 	for _, fieldFacts := range facts.Fields {
 		if analysisFactsHasLambdaTypeVariable(fieldFacts) {
 			return true
@@ -252,10 +255,10 @@ const (
 	typedExpressionIndexAccess
 	typedExpressionNot
 	typedExpressionConditional
+	typedExpressionMatch
 	typedExpressionBinary
 	typedExpressionLambda
 	typedExpressionCall
-	typedExpressionOptionalReference
 	typedExpressionDeferredReference
 	typedExpressionNode
 	typedExpressionFor

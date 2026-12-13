@@ -95,6 +95,37 @@ func FromError(err error) (DiagnosticError, bool) {
 	return errors.AsType[DiagnosticError](err)
 }
 
+// CollectDiagnostics walks wrapped and joined errors in order. The cause of an
+// already formatted diagnostic can contain private data and must not be exposed.
+func CollectDiagnostics(err error) []DiagnosticError {
+	var diagnostics []DiagnosticError
+	var visit func(error)
+	visit = func(e error) {
+		switch current := e.(type) { //nolint:errorlint // Match this layer only, without skipping joined siblings.
+		case nil:
+			return
+		case DiagnosticError:
+			diagnostics = append(diagnostics, current)
+		case *DiagnosticError:
+			if current != nil {
+				diagnostics = append(diagnostics, *current)
+			}
+		case interface{ Unwrap() []error }:
+			for _, child := range current.Unwrap() {
+				visit(child)
+			}
+		case interface{ Unwrap() error }:
+			visit(current.Unwrap())
+		default:
+			if diagnostic, ok := FromError(e); ok {
+				diagnostics = append(diagnostics, diagnostic)
+			}
+		}
+	}
+	visit(err)
+	return diagnostics
+}
+
 // WithPath adds a module path when a source diagnostic does not already have one.
 func WithPath(path string, err error) error {
 	diagnostic, ok := FromError(err)

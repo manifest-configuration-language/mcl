@@ -13,7 +13,7 @@ func TestNamedArgumentReferencesForProjectFindsImportedFunctionParameters(t *tes
 
 	const importerPath = "main.mcl"
 	const source = "import \"./helpers.mcl\" as helpers\nemit helpers.service(name = \"api\")\n"
-	const targetSource = "export fn service(name: String) -> String = name\n"
+	const targetSource = "export fn service(name: String = \"none\") -> String:\n  name\n"
 	files := fstest.MapFS{
 		helpersMCLPath: {Data: []byte(targetSource)},
 	}
@@ -37,7 +37,7 @@ func TestNamedArgumentReferencesForProjectFindsImportedFunctionParameters(t *tes
 func TestNamedArgumentReferencesForProjectIgnoresAmbiguousOrShadowedImports(t *testing.T) {
 	t.Parallel()
 
-	const targetSource = "export fn service(name: String) -> String = name\n"
+	const targetSource = "export fn service(name: String = \"none\") -> String:\n  name\n"
 	tests := []struct {
 		name   string
 		source string

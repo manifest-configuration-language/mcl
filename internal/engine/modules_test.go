@@ -149,7 +149,7 @@ func TestTypedResourceMapAcceptsIntOrStringNetworkPolicyPort(t *testing.T) {
 
 	root := filepath.Join(t.TempDir(), "project")
 	path := filepath.Join(root, projectFileEntrypoint)
-	const source = `export fn resources(namespace: String) -> Map<String, Any> =
+	const source = `export fn resources(namespace: String) -> Map<String, Any>:
   networkPolicy: node:
     apiVersion: "networking.k8s.io/v1"
     kind: "NetworkPolicy"
@@ -192,17 +192,18 @@ func TestTypedResourceMapRetainsRuntimeValidationForAnyFields(t *testing.T) {
 
 	root := filepath.Join(t.TempDir(), "project")
 	path := filepath.Join(root, projectFileEntrypoint)
-	const source = `fn service(labels: Map<String, String>, ports: List<Map<String, Any>>) -> Map<String, Any> = node:
-  apiVersion: "v1"
-  kind: "Service"
-  metadata:
-    name: "example"
-    namespace: "default"
-    labels: labels
-  spec:
-    selector:
-      app: "example"
-    ports: ports
+	const source = `fn service(labels: Map<String, String>, ports: List<Map<String, Any>>) -> Map<String, Any>:
+  node:
+    apiVersion: "v1"
+    kind: "Service"
+    metadata:
+      name: "example"
+      namespace: "default"
+      labels: labels
+    spec:
+      selector:
+        app: "example"
+      ports: ports
 
 let ports: List<Map<String, Any>> =
   - port: 80
@@ -620,7 +621,7 @@ func TestFunctionBudgetPropagatesContextCancellation(t *testing.T) {
 		}
 		entryPath := filepath.Join(root, projectFileEntrypoint)
 		const source = `let base = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-fn inner(i: Int) -> List<Int> =
+fn inner(i: Int) -> List<Int>:
   for j in base:
     i + j
 let items =
@@ -649,7 +650,7 @@ emit items
 			t.Fatal(err)
 		}
 		entryPath := filepath.Join(root, projectFileEntrypoint)
-		const source = `fn countdown(n: Int) -> Int =
+		const source = `fn countdown(n: Int) -> Int:
   if n == 0:
     0
   else:
@@ -679,7 +680,7 @@ emit countdown(100)
 		}
 		entryPath := filepath.Join(root, projectFileEntrypoint)
 		const source = `let base = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-fn inner(i: Int) -> List<Int> =
+fn inner(i: Int) -> List<Int>:
   for j in base:
     i + j
 let items =
@@ -709,7 +710,7 @@ emit items
 		}
 		entryPath := filepath.Join(root, projectFileEntrypoint)
 		const source = `let base = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-fn inner(i: Int) -> List<Int> =
+fn inner(i: Int) -> List<Int>:
   for j in base:
     i + j
 let items =

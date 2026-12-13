@@ -33,12 +33,16 @@ type Filesystem struct {
 
 type readTrackingFS struct {
 	fs.FS
-	mu   sync.Mutex
-	seen map[string]struct{}
+	mu         sync.Mutex
+	seen       map[string]struct{}
+	candidates map[string]struct{}
 }
 
 func (filesystem *readTrackingFS) Open(name string) (fs.File, error) {
 	file, err := filesystem.FS.Open(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		filesystem.RecordCandidate(name)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -46,6 +50,34 @@ func (filesystem *readTrackingFS) Open(name string) (fs.File, error) {
 	filesystem.record(name)
 
 	return file, nil
+}
+
+// RecordCandidate tracks possible dependencies independently of successful reads.
+func (filesystem *readTrackingFS) RecordCandidate(name string) {
+	if !validProjectPath(name) {
+		return
+	}
+	filesystem.mu.Lock()
+	defer filesystem.mu.Unlock()
+	if filesystem.candidates == nil {
+		filesystem.candidates = make(map[string]struct{})
+	}
+	filesystem.candidates[name] = struct{}{}
+}
+
+// WatchCandidates returns additional inputs whose creation may fix an evaluation.
+func (filesystem *Filesystem) WatchCandidates() []string {
+	reads := filesystem.reads
+	reads.mu.Lock()
+	defer reads.mu.Unlock()
+	var result []string
+	for name := range reads.candidates {
+		if _, exists := reads.seen[name]; !exists {
+			result = append(result, name)
+		}
+	}
+	sort.Strings(result)
+	return result
 }
 
 func (filesystem *readTrackingFS) record(name string) {
@@ -173,7 +205,11 @@ func (filesystem *Filesystem) ResolveReadPath(filename string) (string, error) {
 		return "", err
 	}
 	if filesystem.osBacked {
-		return safepath.ResolveWithin(filesystem.root, filepath.Join(filesystem.root, filepath.FromSlash(relative)))
+		resolved, err := safepath.ResolveWithin(filesystem.root, filepath.Join(filesystem.root, filepath.FromSlash(relative)))
+		if errors.Is(err, fs.ErrNotExist) {
+			filesystem.reads.RecordCandidate(relative)
+		}
+		return resolved, err
 	}
 	if _, err := fs.Stat(filesystem.files, relative); err != nil {
 		return "", err
@@ -214,6 +250,9 @@ func (filesystem *Filesystem) ResolveModuleImport(importer, modulePath string) (
 	candidate := filepath.Join(filesystem.root, filepath.FromSlash(joined))
 	if filesystem.osBacked {
 		canonical, err := safepath.ResolveWithin(filesystem.root, candidate)
+		if errors.Is(err, fs.ErrNotExist) {
+			filesystem.reads.RecordCandidate(joined)
+		}
 		if err != nil {
 			if errors.Is(err, safepath.ErrOutsideRoot) {
 				return "", fmt.Errorf("module path %q escapes the project directory", modulePath)

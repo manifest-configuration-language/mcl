@@ -283,11 +283,11 @@ jobs:
             aqua:WebAssembly/binaryen
           cache: true
 
-      - name: Set up pnpm
-        run: corepack enable && pnpm --version
-
       - name: Install npm package workspace
-        run: pnpm install --frozen-lockfile
+        uses: pnpm/setup@v3.2.0
+        with:
+          node-version-file: false
+          require-lockfile: true
 
       - name: Build browser WASM
         run: mise run wasm:build

@@ -83,10 +83,9 @@ jobs:
         with:
           path: packages/browser/dist/
           key: wasm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'go.mod', 'go.sum', '**/*.go', '.mise.toml', 'internal/k8sschema/data/**', 'packages/browser/scripts/build-wasm.mjs') }}
-      - name: Build browser WebAssembly
-        if: steps.wasm-cache-restore.outputs.cache-hit != 'true'
-        run: mise run wasm:build
-      - name: Verify WebAssembly
+      - name: Build and verify WebAssembly
+        env:
+          MCL_BROWSER_WASM_PREBUILT: ${{ steps.wasm-cache-restore.outputs.cache-hit == 'true' }}
         run: mise run wasm:check
       - uses: actions/cache/save@v6.1.0
         if: >-
@@ -97,10 +96,11 @@ jobs:
         with:
           path: packages/browser/dist/
           key: ${{ steps.wasm-cache-restore.outputs.cache-primary-key }}
-      - name: Set up pnpm
-        run: corepack enable && pnpm --version
       - name: Install npm package workspace
-        run: pnpm install --frozen-lockfile
+        uses: pnpm/setup@v3.2.0
+        with:
+          node-version-file: false
+          require-lockfile: true
       - name: Stage release WebAssembly assets
         run: mise run release:wasm
       - name: Set CI package versions

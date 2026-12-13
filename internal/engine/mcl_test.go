@@ -341,7 +341,7 @@ func TestFormatSourceNormalizesIndentationAndPreservesComments(t *testing.T) {
 	if !strings.Contains(formatted, "# resource") || !strings.Contains(formatted, "# inline") {
 		t.Fatalf("formatter removed comments:\n%s", formatted)
 	}
-	if !strings.Contains(formatted, "  key: \"value\"   # inline") {
+	if !strings.Contains(formatted, "  key: \"value\" # inline") {
 		t.Fatalf("formatter did not normalize indentation:\n%s", formatted)
 	}
 	if _, err := ParseAST(formatted); err != nil {
@@ -418,11 +418,11 @@ func TestMappedFunctionCanReadFieldsFromTypedMapParameters(t *testing.T) {
 		"let inputs: List<Map<String, String>> =\n" +
 		"  - name: \"first\"\n" +
 		"  - name: \"second\"\n" +
-		"fn resource(input: Map<String, String>) -> Map<String, Any> = node:\n" +
-		"  apiVersion: \"v1\"\n" +
-		"  kind: \"ConfigMap\"\n" +
-		"  metadata:\n" +
-		"    name: input.name\n" +
+		"fn resource(input: Map<String, String>) -> Map<String, Any>:\n  node:\n" +
+		"    apiVersion: \"v1\"\n" +
+		"    kind: \"ConfigMap\"\n" +
+		"    metadata:\n" +
+		"      name: input.name\n" +
 		"let resources = lists.map(inputs, resource)\n" +
 		"emit each resources\n"
 	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err != nil {
@@ -737,7 +737,7 @@ func TestImportedModuleCannotEmit(t *testing.T) {
 func TestImportedModuleCannotValidate(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	module := "rule valid(value: String):\n  require value == \"valid\"\nemit \"entry\"\nvalidate \"invalid\" using valid\n"
+	module := "rule valid(value: String):\n  require value == \"valid\"\nemit \"entry\"\nvalidate value \"invalid\" using valid\n"
 	if err := os.WriteFile(filepath.Join(root, "library.mcl"), []byte(module), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -784,7 +784,7 @@ func TestRuleComparisonResolvesDeferredReferencesBeforeApplyingOperator(t *testi
 rule matches(value: String):
   require value == ref(config).metadata.name
 emit config
-validate "api" using matches
+validate value "api" using matches
 `
 	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err != nil {
 		t.Fatalf("Evaluate() error = %v, want deferred reference comparison to pass", err)
@@ -797,12 +797,12 @@ func TestRuleFailedComparisonReportsNonLiteralActualValue(t *testing.T) {
 		`rule matches(value: String):
   require value == "expected"
 emit "entry"
-validate "actual" using matches
+validate value "actual" using matches
 `,
 		`rule matches(value: String):
   require "expected" == value
 emit "entry"
-validate "actual" using matches
+validate value "actual" using matches
 `,
 	} {
 		module, err := ParseAST(source)
@@ -853,10 +853,11 @@ let arithmetic = ref(config).count + 1
 let comparison = ref(config).count == 2
 let conjunction = ref(config).enabled and true
 let fallback = ref(config).optional ?? "fallback"
-let selected = if ref(config).enabled:
-  "enabled"
-else:
-  "disabled"
+let selected =
+  if ref(config).enabled:
+    "enabled"
+  else:
+    "disabled"
 let mapped = lists.map(values, fn(value) => value + ref(config).count)
 let mappedNamed = lists.map(values, increment)
 let mappedValue = mappedNamed[0] + 1
@@ -905,8 +906,9 @@ func TestDeferredReferencesPropagateThroughCompositeExpressions(t *testing.T) {
     remove: "removed"
 let negated = not ref(config).enabled
 let indexed = ref(config).values[1]
-let copied = for item in ref(config).values:
-  item
+let copied =
+  for item in ref(config).values:
+    item
 let merged = ref(config).details with:
   added: "added"
 let removed = ref(config).details without:
@@ -943,7 +945,7 @@ func TestDynamicMapKeyResolvesAgainstCapturedScope(t *testing.T) {
   metadata:
     name: "chosen"
 let labels =
-  key(ref(target).metadata.name): "value"
+  [ref(target).metadata.name]: "value"
 emit target
 emit labels
 `
@@ -963,7 +965,7 @@ emit labels
   metadata:
     name: "chosen"
 let labels =
-  key(ref(target).metadata.name): "value"
+  [ref(target).metadata.name]: "value"
   chosen: "other"
 emit target
 emit labels
@@ -981,30 +983,30 @@ func TestDeferredExpressionsCaptureLexicalRuntimeFrames(t *testing.T) {
     - "x"
   label: "v"
   key: "picked"
-fn expand(prefix: String) -> List<String> =
+fn expand(prefix: String) -> List<String>:
   for item in ref(config).items:
     prefix + item
 let deferredFor = expand("p")
-fn chooseNested(condition: Bool, value: String) -> String =
+fn chooseNested(condition: Bool, value: String) -> String:
   if condition:
     value
   else:
     "wrong"
-fn expandWithNestedDeferredExpressions(prefix: String) -> List<String> =
+fn expandWithNestedDeferredExpressions(prefix: String) -> List<String>:
   for item in ref(config).items:
     chooseNested(ref(config).enabled, ref(config).label + prefix + item)
 let deferredForWithNestedExpressions = expandWithNestedDeferredExpressions("p")
-fn choose(prefix: String) -> String =
+fn choose(prefix: String) -> String:
   if ref(config).enabled:
     prefix
   else:
     "wrong"
 let deferredConditional = choose("c")
-fn enabled(prefix: String) -> Bool =
+fn enabled(prefix: String) -> Bool:
   ref(config).enabled and prefix == "b"
 let deferredBinary = enabled("b")
-fn keyed(prefix: String) -> Map<String, String> =
-  key(ref(config).key): prefix
+fn keyed(prefix: String) -> Map<String, String>:
+  [ref(config).key]: prefix
 let deferredKey = keyed("k")
 emit config
 emit deferredFor[0]
@@ -1222,7 +1224,7 @@ let orderedFNVHash = hash.fnv1a64(identity)
 let reorderedFNVHash = hash.fnv1a64(reorderedIdentity)
 let result =
   key: maps.keyOf(config.data, "APP_MODE")
-  hasWorker: lists.contains(names, "worker")
+  hasWorker: "worker" in names
   count: len(names)
   unique: lists.union(names, extraNames)
   digest: crypto.sha256("hello", 12)
@@ -1290,15 +1292,18 @@ emit firstEncoded == secondEncoded
 
 func TestFunctionTypesAcceptMultipleArguments(t *testing.T) {
 	t.Parallel()
-	source := `type Formatter = Function<Int, String, Bool, String>
-fn format(count: Int, name: String, enabled: Bool) -> String = name
+	source := `import "std:list" as lists
+type Formatter = Function<Int, String, Bool, String>
+fn format(count: Int, name: String, enabled: Bool) -> String:
+  name
 let callback: Formatter = format
-fn add(accumulator: Int, item: Int) -> Int = accumulator + item
+fn add(accumulator: Int, item: Int) -> Int:
+  accumulator + item
 let combine: Function<Int, Int, Int> = add
 let values =
   - 1
   - 2
-let total = fold(values, 0, combine)
+let total = lists.fold(values, 0, combine)
 emit callback(2, "api", true)
 emit total
 `
@@ -1336,15 +1341,15 @@ emit total
 func TestValidateEachRequiresMatchesUnlessZeroIsExplicit(t *testing.T) {
 	t.Parallel()
 	rule := "type IntMap = Map<String, Int>\nrule selected(value: Map<String, Int>):\n  require true\n"
-	noMatches := rule + "emit \"ready\"\nvalidate each descendants(output, IntMap) using selected\n"
+	noMatches := rule + "emit \"ready\"\nvalidate descendants by type IntMap using selected\n"
 	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "no-matches.mcl"), Source: new(noMatches)}}); err == nil || !strings.Contains(err.Error(), "fewer than the required 1") {
 		t.Fatalf("Evaluate() error = %v, want zero matches to fail by default", err)
 	}
-	allowEmpty := rule + "emit \"ready\"\nvalidate each descendants(output, IntMap, minMatches = 0) using selected\n"
+	allowEmpty := rule + "emit \"ready\"\nvalidate descendants by type IntMap minMatches 0 using selected\n"
 	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "allow-empty.mcl"), Source: new(allowEmpty)}}); err != nil {
 		t.Fatalf("Evaluate() error = %v, want explicit minMatches = 0 to allow an empty selection", err)
 	}
-	oneMatch := rule + "let resource =\n  count: 1\nemit resource\nvalidate each descendants(output, IntMap) using selected\n"
+	oneMatch := rule + "let resource =\n  count: 1\nemit resource\nvalidate descendants by type IntMap using selected\n"
 	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "one-match.mcl"), Source: new(oneMatch)}}); err != nil {
 		t.Fatalf("Evaluate() error = %v, want one match to pass", err)
 	}
@@ -1372,7 +1377,8 @@ func TestValidateEachTypeQueryReportsRuleTypeMismatchForAnnotatedCandidate(t *te
 
 func TestMergeByKeyUpdatesMatches(t *testing.T) {
 	t.Parallel()
-	source := `let base =
+	source := `import "std:list" as lists
+let base =
   - name: "api"
     image: "example.test/api:v1"
   - name: "worker"
@@ -1380,7 +1386,7 @@ func TestMergeByKeyUpdatesMatches(t *testing.T) {
 let overrides =
   - name: "api"
     image: "example.test/api:v2"
-let result = mergeByKey(base, overrides, "name")
+let result = lists.mergeByKey(base, overrides, "name")
 emit each result
 `
 	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
@@ -1614,7 +1620,7 @@ spec:
 	}
 	spec, _ := runtimeMapValue(base, "spec")
 	portsValue, _ := runtimeMapValue(spec, "ports")
-	patchBundle, err := decodeRuntimeYAMLDocuments([]byte("- {port: 80, name: web}\n"), "patch.yaml")
+	patchBundle, err := decodeRuntimeYAMLDocuments([]byte("spec:\n  ports:\n    - {port: 80, name: web}\n"), "patch.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1626,10 +1632,12 @@ spec:
 		t.Fatal("nested custom resource list merge remained deferred after its CRD schema was registered")
 	}
 	state := &EvaluationState{EvaluationSession: &EvaluationSession{Allocations: &runtimeAllocationBudget{}}, Module: module}
-	merged, err := resolveTypedOverlayContinuation(&typedOverlayContinuation{Base: portsValue, Patch: patchBundle.List[0]}, state, func(*RuntimeValue) error { return nil })
+	mergedResource, err := resolveTypedOverlayContinuation(&typedOverlayContinuation{Kubernetes: true, Base: base, Patch: patchBundle.List[0]}, state, func(*RuntimeValue) error { return nil })
 	if err != nil {
 		t.Fatalf("mergeRuntimeValues() error = %v", err)
 	}
+	mergedSpec, _ := runtimeMapValue(mergedResource, "spec")
+	merged, _ := runtimeMapValue(mergedSpec, "ports")
 	if len(merged.List) != 2 {
 		t.Fatalf("merged ports length = %d, want 2", len(merged.List))
 	}
@@ -1773,10 +1781,11 @@ func TestRuntimeBundleCRDSchemaCatalogUsesSelectedKubernetesVersion(t *testing.T
 
 func TestKeyOfReportsMissingKeys(t *testing.T) {
 	t.Parallel()
-	source := `let config =
+	source := `import "std:map" as maps
+let config =
   data:
     MODE: "production"
-let key = keyOf(config.data, "MISSING")
+let key = maps.keyOf(config.data, "MISSING")
 emit key
 `
 	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err == nil || !strings.Contains(err.Error(), "available keys: MODE") {
@@ -1786,10 +1795,11 @@ emit key
 
 func TestUnionRemovesDuplicatesFromBothLists(t *testing.T) {
 	t.Parallel()
-	source := `let repeated =
+	source := `import "std:list" as lists
+let repeated =
   - "api"
   - "api"
-let result = union(repeated, repeated)
+let result = lists.union(repeated, repeated)
 emit each result
 `
 	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
@@ -1808,10 +1818,11 @@ emit each result
 
 func TestMergeByKeyRejectsDuplicateKeys(t *testing.T) {
 	t.Parallel()
-	source := `let base =
+	source := `import "std:list" as lists
+let base =
   - name: "api"
   - name: "api"
-let result = mergeByKey(base, [], "name")
+let result = lists.mergeByKey(base, [], "name")
 emit result
 `
 	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err == nil || !strings.Contains(err.Error(), "duplicate value") {
@@ -1843,14 +1854,15 @@ func TestImportedNestedTypeScopesInFunctionsAndNodeExpressions(t *testing.T) {
 	source := `import "std:list" as lists
 import "./config.mcl" as config
 
-fn ingressEnabled(input: config.Configuration) -> Bool =
-  if lists.contains(input.features, "ingress"):
+fn ingressEnabled(input: config.Configuration) -> Bool:
+  if "ingress" in input.features:
     input.settings.enabled ?? false
   else:
     false
 
-fn schedule(settings: config.Settings) -> Map<String, Any> = node:
-  schedule: settings.tileRefresh.schedule
+fn schedule(settings: config.Settings) -> Map<String, Any>:
+  node:
+    schedule: settings.tileRefresh.schedule
 
 emit true
 `
@@ -1882,9 +1894,10 @@ type Item =
   name: String
 export let records: List<Item> =
   - name: "private"
-fn resource(item: Item) -> Map<String, String> =
+fn resource(item: Item) -> Map<String, String>:
   name: item.name
-export fn names() -> List<Map<String, String>> = lists.map(records, fn(config) => resource(config))
+export fn names() -> List<Map<String, String>>:
+  lists.map(records, fn(config) => resource(config))
 `
 	if err := os.WriteFile(filepath.Join(root, "library.mcl"), []byte(library), 0o600); err != nil {
 		t.Fatal(err)
@@ -1920,15 +1933,16 @@ export type Configuration =
 `,
 		"left.mcl": `import "std:list" as lists
 import "./config.mcl" as config
-export fn ingressEnabled(input: config.Configuration) -> Bool =
-  if lists.contains(input.features, "ingress"):
+export fn ingressEnabled(input: config.Configuration) -> Bool:
+  if "ingress" in input.features:
     input.settings.enabled ?? false
   else:
     false
 `,
 		"right.mcl": `import "./config.mcl" as config
-export fn schedule(settings: config.Settings) -> Map<String, Any> = node:
-  schedule: settings.tileRefresh.schedule
+export fn schedule(settings: config.Settings) -> Map<String, Any>:
+  node:
+    schedule: settings.tileRefresh.schedule
 `,
 	}
 	for path, content := range files {
@@ -1954,12 +1968,14 @@ type Item =
   name: String
 let records: List<Item> =
   - name: "private"
-fn resource(item: Item) -> Map<String, String> =
+fn resource(item: Item) -> Map<String, String>:
   name: item.name
-export fn names() -> List<Map<String, String>> = lists.map(records, fn(config) => resource(config))
+export fn names() -> List<Map<String, String>>:
+  lists.map(records, fn(config) => resource(config))
 `,
 		"left.mcl": `import "./shared.mcl" as shared
-export fn names() -> List<Map<String, String>> = shared.names()
+export fn names() -> List<Map<String, String>>:
+  shared.names()
 `,
 		"right.mcl": `import "./shared.mcl" as shared
 export let loaded = true
@@ -1993,7 +2009,7 @@ func TestOptionalListOfMapsCoalescesWithEmptyListInMapBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := `import "./config.mcl" as config
-fn databaseResource(database: config.Database) -> Map<String, Any> =
+fn databaseResource(database: config.Database) -> Map<String, Any>:
   extensions: database.extensions ?? []
 let empty: config.Database = {}
 let populated: config.Database =

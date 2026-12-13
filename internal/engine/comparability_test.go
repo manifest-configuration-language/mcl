@@ -8,14 +8,14 @@ import (
 
 func TestEqualityRejectsIncomparableValues(t *testing.T) {
 	t.Parallel()
-	prelude := "import \"std:list\" as lists\nfn identity(value: Int) -> Int = value\n"
+	prelude := "import \"std:list\" as lists\nfn identity(value: Int) -> Int:\n  value\n"
 	for name, body := range map[string]string{
 		"function equality":   "emit identity == identity\n",
 		"function inequality": "emit identity != identity\n",
 		"list with function":  "emit [identity] == [identity]\n",
 		"map with function":   "emit {\"f\": identity} == {\"f\": identity}\n",
 		"in":                  "emit identity in [identity]\n",
-		"contains":            "emit lists.contains([identity], identity)\n",
+		"nested membership":   "emit [identity] in [[identity]]\n",
 		"union":               "emit lists.union([identity], [identity])\n",
 	} {
 		t.Run(name, func(t *testing.T) {

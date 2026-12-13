@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	semtypes "github.com/manifest-configuration-language/mcl/internal/types"
 )
 
 func inferStaticExprType(expression Expr, bindings map[string]TypeAnalysis, types map[string]ResolvedType) (ResolvedType, bool, error) {
@@ -119,13 +117,7 @@ func inferStaticExprAnalysis(expression Expr, bindings map[string]TypeAnalysis, 
 	case *LambdaExpr:
 		analysis.Facts.FunctionInference = &FunctionInference{Body: node.Body, Bindings: maps.Clone(bindings)}
 	case *CallExpr:
-		if call, ok := replacementCall(expression); ok {
-			replacement, replacementKnown, replacementErr := inferStaticExprType(call.Arguments[0], bindings, types)
-			if replacementErr != nil || !replacementKnown {
-				return TypeAnalysis{}, replacementKnown, replacementErr
-			}
-			analysis.Facts.Replacement = &replacement
-		} else if facts, factsKnown, factsErr := inferStaticExprCallFacts(node, bindings, types); factsErr != nil {
+		if facts, factsKnown, factsErr := inferStaticExprCallFacts(node, bindings, types); factsErr != nil {
 			return TypeAnalysis{}, false, factsErr
 		} else if factsKnown {
 			analysis.Facts = facts
@@ -436,10 +428,7 @@ func inferStaticExprCallFacts(call *CallExpr, bindings map[string]TypeAnalysis, 
 	if reference, ok := call.Callee.(*ReferenceExpr); ok {
 		functionName, _ = staticFunctionName(reference.Name, bindings, types)
 	}
-	arguments, ok := staticExprCallArguments(functionName, call.Arguments, call.ArgumentNames)
-	if !ok {
-		arguments = call.Arguments
-	}
+	arguments := call.Arguments
 	argumentAnalyses := make([]TypeAnalysis, len(arguments))
 	argumentKnown := make([]bool, len(arguments))
 	for index, argument := range arguments {
@@ -487,10 +476,6 @@ func inferStaticExprCallFacts(call *CallExpr, bindings map[string]TypeAnalysis, 
 
 func joinTypeAnalysisFacts(left, right TypeAnalysisFacts) TypeAnalysisFacts {
 	var facts TypeAnalysisFacts
-	if left.Replacement != nil && right.Replacement != nil && semtypes.Equal(*left.Replacement, *right.Replacement) {
-		replacement := *left.Replacement
-		facts.Replacement = &replacement
-	}
 	if len(left.Fields) > 0 && len(left.Fields) == len(right.Fields) {
 		facts.Fields = make(map[string]TypeAnalysisFacts, len(left.Fields))
 		for name, leftField := range left.Fields {
@@ -524,18 +509,10 @@ func joinTypeAnalysisFacts(left, right TypeAnalysisFacts) TypeAnalysisFacts {
 	return facts
 }
 
-func replacementCall(expression Expr) (*CallExpr, bool) {
-	call, ok := expression.(*CallExpr)
-	if !ok || len(call.Arguments) != 1 {
-		return nil, false
-	}
-	callee, ok := call.Callee.(*ReferenceExpr)
-
-	return call, ok && callee.Name == "replace"
-}
-
 func inferStaticExprTypeImpl(expression Expr, bindings map[string]TypeAnalysis, types map[string]ResolvedType) (ResolvedType, bool, error) {
 	switch node := expression.(type) {
+	case *MatchExpr:
+		return inferMatch(node, bindings, types)
 	case *NullExpr:
 		return ResolvedType{Name: typeNull}, true, nil
 	case *BoolExpr:
@@ -672,8 +649,6 @@ func inferStaticExprTypeImpl(expression Expr, bindings map[string]TypeAnalysis, 
 		}
 
 		return current, staticTypeIsKnown(current), nil
-	case *OptionalReferenceExpr:
-		return inferStaticOptionalReference(node.Path, bindings, types)
 	case *IndexExpr:
 		base, baseKnown, err := inferStaticExprType(node.Base, bindings, types)
 		if err != nil {
@@ -696,7 +671,7 @@ func inferStaticExprTypeImpl(expression Expr, bindings map[string]TypeAnalysis, 
 			return ResolvedType{}, false, nil
 		}
 
-		return staticIndexExprTypeWithConstant(base, key, types, keyAnalysis.Facts.ConstantString, keyAnalysisKnown && keyAnalysis.Facts.ConstantStringKnown)
+		return selectionType(base, key, types, keyAnalysis.Facts.ConstantString, keyAnalysisKnown && keyAnalysis.Facts.ConstantStringKnown, node.Optional, hasOptionalSelector(node.Base))
 	case *NodeExpr:
 		baseType, known, err := inferStaticExprType(node.Body, bindings, types)
 		if err != nil || !known {
@@ -764,26 +739,14 @@ func inferStaticExprTypeImpl(expression Expr, bindings map[string]TypeAnalysis, 
 			return ResolvedType{}, false, nil
 		}
 
-		if patch.Facts.Replacement != nil {
-			matches, compatible := staticTypeAssignable(*patch.Facts.Replacement, baseType, types)
-			if compatible && !matches {
-				return ResolvedType{}, false, fmt.Errorf("replacement value does not match %s", staticTypeName(baseType))
-			}
-			if !compatible {
-				return ResolvedType{}, false, nil
-			}
-
-			return baseType, true, nil
-		}
-
-		return mergeStaticTypes(baseType, patch.Type, types)
+		return mergeStaticPatch(baseType, patch.Type, types, node.Patch)
 	case *RemovalExpr:
 		baseType, known, err := inferStaticExprType(node.Base, bindings, types)
 		if err != nil || !known {
 			return ResolvedType{}, known, err
 		}
 		for _, path := range node.Paths {
-			baseType, known, err = removeStaticTypePath(baseType, strings.Split(strings.TrimPrefix(path, "."), "."), types)
+			baseType, known, err = removeStaticTypePath(baseType, path, types)
 			if err != nil || !known {
 				return ResolvedType{}, known, err
 			}
@@ -955,10 +918,10 @@ func narrowStaticBindings(condition Expr, bindings map[string]TypeAnalysis, type
 	if !ok {
 		return bindings
 	}
-	if binary.Operator == "&&" && truthy {
+	if binary.Operator == operatorAnd && truthy {
 		return narrowStaticBindings(binary.Right, narrowStaticBindings(binary.Left, bindings, types, true), types, true)
 	}
-	if binary.Operator == "||" && !truthy {
+	if binary.Operator == operatorOr && !truthy {
 		return narrowStaticBindings(binary.Right, narrowStaticBindings(binary.Left, bindings, types, false), types, false)
 	}
 	if binary.Operator != "==" && binary.Operator != "!=" {
@@ -1043,8 +1006,15 @@ func staticNarrowingName(expression Expr) string {
 	switch node := expression.(type) {
 	case *ReferenceExpr:
 		return node.Name
-	case *OptionalReferenceExpr:
-		return node.Path
+	case *IndexExpr:
+		base := staticNarrowingName(node.Base)
+		if key, ok := node.Key.(*StringExpr); ok && base != "" && identifier(key.Value) {
+			if node.Optional {
+				return base + "?." + key.Value
+			}
+			return base + "." + key.Value
+		}
+		return ""
 	default:
 		return ""
 	}
@@ -1054,8 +1024,8 @@ func isStaticNarrowingTarget(expression Expr) bool {
 	switch node := expression.(type) {
 	case *ReferenceExpr:
 		return node.Name != ""
-	case *OptionalReferenceExpr:
-		return node.Path != ""
+	case *IndexExpr:
+		return staticNarrowingName(node) != ""
 	default:
 		return false
 	}
@@ -1247,7 +1217,7 @@ func inferStaticExprBinary(expression Expr, bindings map[string]TypeAnalysis, ty
 	if err != nil {
 		return ResolvedType{}, false, err
 	}
-	right, rightKnown, err := inferStaticExprType(node.Right, bindings, types)
+	right, rightKnown, err := inferStaticExprType(node.Right, rightOperandBindings(node, bindings, types), types)
 	if err != nil {
 		return ResolvedType{}, false, err
 	}
@@ -1288,4 +1258,11 @@ func flattenStaticTypeOptions(typeExpr ResolvedType, types map[string]ResolvedTy
 	}
 
 	return options, true
+}
+
+func rightOperandBindings(node *BinaryExpr, bindings map[string]TypeAnalysis, types map[string]ResolvedType) map[string]TypeAnalysis {
+	if node.Operator == operatorAnd || node.Operator == operatorOr {
+		return narrowStaticBindings(node.Left, bindings, types, node.Operator == operatorAnd)
+	}
+	return bindings
 }

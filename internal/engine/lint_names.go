@@ -40,7 +40,9 @@ func lintUndefinedNames(module ModuleAST) []Diagnostic {
 	}
 	checkExpression := func(expression Expr, locals map[string]bool, line int) {
 		walkLintReferences(expression, locals, func(name string, span SourceSpan) {
-			checkName(name, span, line, locals)
+			if !IsPrelude(name) {
+				checkName(name, span, line, locals)
+			}
 		})
 	}
 	checkType := func(typeExpr TypeExpr, line int) {
@@ -89,6 +91,9 @@ func lintUndefinedNames(module ModuleAST) []Diagnostic {
 				checkExpression(requirement.Expression, locals, requirement.Line)
 			}
 		case *TypeDeclaration:
+			if declaration.Constraint != "" {
+				checkName(declaration.Constraint, declaration.ConstraintSpan, declaration.Line, nil)
+			}
 			if declaration.TypeSpec != nil {
 				checkType(*declaration.TypeSpec, declaration.Line)
 			}
@@ -118,10 +123,6 @@ func walkLintReferences(expression Expr, locals map[string]bool, visit func(stri
 	case *ReferenceExpr:
 		if !locals[referenceRoot(node.Name)] {
 			visit(node.Name, node.ExprSpan())
-		}
-	case *OptionalReferenceExpr:
-		if !locals[referenceRoot(node.Path)] {
-			visit(node.Path, node.ExprSpan())
 		}
 	case *LambdaExpr:
 		nested := cloneLocals(locals)

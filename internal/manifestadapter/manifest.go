@@ -78,6 +78,11 @@ func loadFromSourceFS(request Request) (Result, error) {
 			return Result{}, fmt.Errorf("resolve project root: %w", err)
 		}
 		resolved, err := safepath.ResolveWithin(root, localPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			if tracker, ok := request.SourceFS.(interface{ RecordCandidate(string) }); ok {
+				tracker.RecordCandidate(relativePath)
+			}
+		}
 		if err != nil {
 			if errors.Is(err, safepath.ErrOutsideRoot) {
 				return Result{}, errors.New("manifest source escapes the project directory")

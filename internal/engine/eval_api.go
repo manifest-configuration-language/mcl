@@ -80,6 +80,8 @@ type EvaluationResult struct {
 	Bundle      Bundle
 	ProjectRoot string
 	ReadFiles   []string
+	// WatchCandidates lists missing local inputs without treating them as successfully read.
+	WatchCandidates []string
 }
 
 // UpdateLockRequest configures a dependency lock update across one or more target operations.
@@ -123,7 +125,7 @@ func Evaluate(ctx context.Context, request EvaluationRequest) (EvaluationResult,
 	}
 	dependencies, err := openEvaluationDependencies(ctx, target.root, target.files, target.writer, target.options, request.DependencyMode, false)
 	if err != nil {
-		return EvaluationResult{ProjectRoot: target.root, ReadFiles: target.files.readPaths()}, err
+		return EvaluationResult{ProjectRoot: target.root, ReadFiles: target.files.readPaths(), WatchCandidates: target.files.projectFS.WatchCandidates()}, err
 	}
 
 	return evaluatePreparedTarget(ctx, target, request.Operation, request.Parameters, dependencies, false)
@@ -426,8 +428,9 @@ func openEvaluationDependencies(ctx context.Context, root string, files *project
 func evaluatePreparedTarget(ctx context.Context, target preparedEvaluationTarget, operation Operation, parameters map[string]jsontext.Value, dependencies *dependency.Lock, forUpdate bool) (EvaluationResult, error) {
 	resultWithReads := func(err error) (EvaluationResult, error) {
 		return EvaluationResult{
-			ProjectRoot: target.root,
-			ReadFiles:   target.files.readPaths(),
+			ProjectRoot:     target.root,
+			ReadFiles:       target.files.readPaths(),
+			WatchCandidates: target.files.projectFS.WatchCandidates(),
 		}, err
 	}
 	entryText := target.entryText
@@ -482,6 +485,7 @@ func evaluatePreparedTarget(ctx context.Context, target preparedEvaluationTarget
 		return resultWithReads(err)
 	}
 	if state.Module != nil {
+		bundle.diffSchemas = evaluatedDiffSchemas(bundle.Artifacts, state.Module.CRDSchemas)
 		bundle.resourceDescriptors, err = kubernetesResourceDescriptorsFromCRDSchemas(state.Module.CRDSchemas)
 		if err != nil {
 			return resultWithReads(err)
@@ -489,9 +493,10 @@ func evaluatePreparedTarget(ctx context.Context, target preparedEvaluationTarget
 	}
 
 	return EvaluationResult{
-		Bundle:      bundle,
-		ProjectRoot: target.root,
-		ReadFiles:   target.files.readPaths(),
+		Bundle:          bundle,
+		ProjectRoot:     target.root,
+		ReadFiles:       target.files.readPaths(),
+		WatchCandidates: target.files.projectFS.WatchCandidates(),
 	}, nil
 }
 

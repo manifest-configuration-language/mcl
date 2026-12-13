@@ -30,7 +30,7 @@ func TestPartialLocalBindingsWithIncompleteNestedExpression(t *testing.T) {
 
 func TestPartialLocalBindingsForIncompleteForExpression(t *testing.T) {
 	t.Parallel()
-	source := "let values = for item in items:\n  item +"
+	source := "let values =\n  for item in items:\n    item +"
 	bindings := partialLocalBindings(source, len(source))
 	if len(bindings) != 1 || bindings[0].Name != "item" {
 		t.Fatalf("partial local bindings = %#v, want only item", bindings)
@@ -39,7 +39,7 @@ func TestPartialLocalBindingsForIncompleteForExpression(t *testing.T) {
 
 func TestPartialLocalBindingsForIncompleteFunctionBody(t *testing.T) {
 	t.Parallel()
-	source := "fn render(value: String) -> String = value +"
+	source := "fn render(value: String) -> String:\n  value +"
 	bindings := partialLocalBindings(source, len(source))
 	if len(bindings) != 1 || bindings[0].Name != "value" {
 		t.Fatalf("partial local bindings = %#v, want only value", bindings)

@@ -1,0 +1,21 @@
+let apps =
+  - # the first entry
+    spec:
+      ports:
+        - ...first
+        - ...[]
+        - ...last
+let selected = choose(
+  [
+    {
+      name: "web",
+      enabled: true,
+    },
+  ],
+)
+let body = trim(
+  """
+  # raw, text
+  """,
+)
+emit selected

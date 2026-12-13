@@ -3,6 +3,8 @@ package syntax
 import (
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 )
 
 func (p *Parser) blockWithExpression(indent int) (parsedValue, error) {
@@ -52,9 +54,7 @@ func (p *Parser) beginIndentedBlock(indent int) (sourceToken, sourceToken, error
 }
 
 func (p *Parser) endIndentedBlock(lineToken sourceToken) error {
-	if token, ok := p.peekToken(); ok && token.kind == sourceTokenNewline {
-		_ = p.consumeToken(sourceTokenNewline)
-	}
+
 	if !p.consumeToken(sourceTokenDedent) {
 		return fmt.Errorf("line %d: expected dedent after block", lineToken.lineNumber)
 	}
@@ -94,7 +94,7 @@ func (p *Parser) mappingWithExpressionFromLine(indent int, firstToken sourceToke
 		}
 		useFirstLine = false
 		virtualIndentConsumed = virtualIndentConsumed || consumedIndent
-		if !hasLine || p.stopElseIndent == indent && p.isExactElseHeader(lineToken) {
+		if !hasLine {
 			break
 		}
 		if !lineConsumed {
@@ -188,12 +188,14 @@ func (p *Parser) listWithExpression(indent int) (parsedValue, error) {
 		return parsedValue{}, errors.New("expected an indented value")
 	}
 	expressionItems := make([]Expr, 0)
+	var spreads []bool
+	var itemSpans []SourceSpan
 	for {
 		lineToken, hasLine, _, boundaryErr := p.nextBlockEntry(indent, false)
 		if boundaryErr != nil {
 			return parsedValue{}, boundaryErr
 		}
-		if !hasLine || p.stopElseIndent == indent && p.isExactElseHeader(lineToken) {
+		if !hasLine {
 			break
 		}
 		itemSpan, isListItem := p.sourceListItemSourceSpan(lineToken)
@@ -205,6 +207,14 @@ func (p *Parser) listWithExpression(indent int) (parsedValue, error) {
 		}
 		var parsed parsedValue
 		var err error
+		spread := strings.HasPrefix(p.source[itemSpan.Start:itemSpan.End], "...")
+		if spread {
+			itemSpan.Start += 3
+			itemSpan = p.trimSourceSpan(itemSpan)
+			if itemSpan.Start == itemSpan.End {
+				return parsedValue{}, syntaxDiagnostic(errors.New("expected expression after the spread operator"), lineToken.span)
+			}
+		}
 		if itemSpan.Start == itemSpan.End {
 			childToken, hasChild, childErr := p.peekParserToken()
 			if childErr != nil {
@@ -214,7 +224,7 @@ func (p *Parser) listWithExpression(indent int) (parsedValue, error) {
 				return parsedValue{}, fmt.Errorf("line %d: expected an indented list item", lineToken.lineNumber)
 			}
 			parsed, err = p.indentedValueWithExpression(lineToken.lineNumber)
-		} else if p.hasPairSourceSpan(itemSpan) {
+		} else if !spread && p.isMapLine(itemSpan) {
 			mapIndent := indent + 2
 			parsed, err = p.mappingWithExpressionFromLine(mapIndent, lineToken, true, &itemSpan)
 		} else {
@@ -237,6 +247,8 @@ func (p *Parser) listWithExpression(indent int) (parsedValue, error) {
 			return parsedValue{}, fmt.Errorf("line %d: %w", lineToken.lineNumber, err)
 		}
 		expressionItems = append(expressionItems, parsed.Expression)
+		spreads = append(spreads, spread)
+		itemSpans = append(itemSpans, lineToken.span)
 	}
 	span := SourceSpan{}
 	if len(expressionItems) > 0 {
@@ -247,7 +259,7 @@ func (p *Parser) listWithExpression(indent int) (parsedValue, error) {
 		span = SourceSpan{Start: firstToken.span.Start, End: lastToken.span.End}
 	}
 
-	return parsedValue{Expression: &ListExpr{ExprBase: ExprBase{Span: span}, Items: expressionItems}}, nil
+	return parsedValue{Expression: &ListExpr{ExprBase: ExprBase{Span: span}, Items: expressionItems, Spreads: spreads, ItemSpans: itemSpans}}, nil
 }
 
 func (p *Parser) indentedValueWithExpression(line int) (parsedValue, error) {
@@ -258,48 +270,78 @@ func (p *Parser) indentedValueWithExpression(line int) (parsedValue, error) {
 	if !ok {
 		return parsedValue{}, fmt.Errorf("line %d: expected an indented value", line)
 	}
-	if p.isSourceHeader(currentToken, "node") {
-		if err := p.consumeLine(currentToken); err != nil {
-			return parsedValue{}, err
-		}
-
-		return p.nodeWithSourceToken(currentToken, currentToken.indent)
+	block, _, err := p.beginIndentedBlock(currentToken.indent)
+	if err != nil {
+		return parsedValue{}, err
 	}
-	if p.sourceLineStartsWithKeyword(currentToken, "if") || p.sourceLineStartsWithKeyword(currentToken, "for") {
-		if err := p.consumeLine(currentToken); err != nil {
-			return parsedValue{}, err
-		}
-		continued, err := p.continuedExpressionSourceSpan(currentToken, currentToken.span, currentToken.indent)
-		if err != nil {
-			return parsedValue{}, err
-		}
-
-		return p.valueExpressionWithContinued(continued, currentToken.indent, currentToken.lineNumber)
+	value, err := p.valueAtIndent(currentToken)
+	if err != nil {
+		return parsedValue{}, err
 	}
-	_, isListItem := p.sourceListItemSourceSpan(currentToken)
-	if isListItem {
-		return p.blockWithExpression(currentToken.indent)
+	if err := p.endIndentedBlock(block); err != nil {
+		return parsedValue{}, err
 	}
-	if !p.hasPairSourceSpan(currentToken.span) {
-		if err := p.consumeLine(currentToken); err != nil {
-			return parsedValue{}, err
-		}
-		continued, err := p.continuedExpressionSourceSpan(currentToken, currentToken.span, currentToken.indent)
-		if err != nil {
-			return parsedValue{}, err
-		}
+	return value, nil
+}
 
-		return p.valueExpressionWithContinued(continued, currentToken.indent, currentToken.lineNumber)
+func (p *Parser) isMapLine(span SourceSpan) bool {
+	pair := p.scanPairSourceTokens(span)
+	if !pair.found || len(pair.key) == 0 {
+		return false
 	}
+	if len(pair.key) == 1 && p.sourceTokenLexemeText(pair.key[0]) != "node" {
+		return true
+	}
+	if len(pair.key) == 1 && len(pair.value) > 0 {
+		return true
+	}
+	view, err := p.expressionSourceForSpan(span)
+	if err != nil {
+		return false
+	}
+	if _, _, ok := expressionSourceHeader(view, "node"); ok {
+		return false
+	}
+	if view.startsWithKeyword("if") || view.startsWithKeyword("for") || view.startsWithKeyword("match") {
+		return false
+	}
+	return !expressionSourceHasHeaderSuffix(view, "with") && !expressionSourceHasHeaderSuffix(view, "without")
+}
 
-	return p.blockWithExpression(currentToken.indent)
+// valueAtIndent parses the single value occupying an already-open body.
+func (p *Parser) valueAtIndent(current sourceToken) (parsedValue, error) {
+	if _, list := p.sourceListItemSourceSpan(current); list {
+		return p.listWithExpression(current.indent)
+	}
+	if p.isMapLine(current.span) {
+		return p.mappingWithExpression(current.indent)
+	}
+	if err := p.consumeLine(current); err != nil {
+		return parsedValue{}, err
+	}
+	continued, err := p.continuedExpressionSourceSpan(current, current.span, current.indent)
+	if err != nil {
+		return parsedValue{}, err
+	}
+	view := continued.expressionSource(p.source, p.literals)
+	if view.startsWithKeyword("match") {
+		return p.matchValue(current)
+	}
+	return p.parseValue(continued, current.indent, current.lineNumber, true)
 }
 
 func (p *Parser) valueExpressionWithContinued(source continuedSource, parentIndent, line int) (parsedValue, error) {
+	return p.parseValue(source, parentIndent, line, false)
+}
+
+func (p *Parser) parseValue(source continuedSource, parentIndent, line int, block bool) (parsedValue, error) {
 	previous := p.continued
 	p.continued = &source
 	defer func() { p.continued = previous }()
 	view := source.expressionSource(p.source, p.literals)
+	if !block && (view.startsWithKeyword("if") || view.startsWithKeyword("for") || view.startsWithKeyword("match")) {
+		return parsedValue{}, syntaxDiagnostic(errors.New("put if, for or match on a new indented line"), source.sourceRange)
+	}
 	if view.startsWithKeyword("for") {
 		if parsed, handled, err := p.forWithExpressionSource(view, parentIndent, line); handled || err != nil {
 			return parsed, err
@@ -343,24 +385,6 @@ func (p *Parser) parseContinuedExpression(source continuedSource) (Expr, error) 
 	return expression, nil
 }
 
-func (p *Parser) nodeWithSourceToken(header sourceToken, parentIndent int) (parsedValue, error) {
-	defer func() { p.continued = nil }()
-
-	lexemes, _, ok := p.sourceLineLexemes(header)
-	if !p.isSourceHeader(header, "node") || !ok || len(lexemes) != 2 {
-		return parsedValue{}, fmt.Errorf("line %d: expected node", header.lineNumber)
-	}
-	keyword, colon := lexemes[0], lexemes[1]
-	span := SourceSpan{Start: keyword.span.Start, End: colon.span.End}
-	body, err := p.nodeBody(parentIndent, header.lineNumber)
-	if err != nil {
-		return parsedValue{}, err
-	}
-	expression := &NodeExpr{ExprBase: ExprBase{Span: span}, Body: body}
-
-	return parsedValue{Expression: expression}, nil
-}
-
 func (p *Parser) nodeWithSpan(span SourceSpan, parentIndent, line int) (parsedValue, error) {
 	defer func() { p.continued = nil }()
 
@@ -381,7 +405,7 @@ func (p *Parser) nodeBody(parentIndent, line int) (Expr, error) {
 	if !ok || bodyLine.indent <= parentIndent {
 		return nil, fmt.Errorf("line %d: expected an indented node value", line)
 	}
-	body, err := p.branchValueWithExpression(bodyLine.indent, line)
+	body, err := p.indentedValueWithExpression(line)
 	if err != nil {
 		return nil, err
 	}
@@ -456,7 +480,7 @@ func (p *Parser) forWithExpressionSource(source expressionSource, parentIndent, 
 	if !ok || bodyLine.indent <= parentIndent {
 		return parsedValue{}, true, fmt.Errorf("line %d: expected an indented for body", line)
 	}
-	body, err := p.branchValueWithExpression(bodyLine.indent, line)
+	body, err := p.indentedValueWithExpression(line)
 	if err != nil {
 		return parsedValue{}, true, err
 	}
@@ -523,17 +547,12 @@ func (p *Parser) ifWithExpressionSource(source expressionSource, parentIndent, l
 	if !ok || bodyToken.indent <= parentIndent {
 		return parsedValue{}, true, fmt.Errorf("line %d: expected an indented if branch", line)
 	}
-	branchIndent := bodyToken.indent
-	p.stopElseIndent = parentIndent
-	thenValue, err := p.branchValueWithExpression(branchIndent, line)
-	p.stopElseIndent = 0
+	thenValue, err := p.indentedValueWithExpression(line)
 	if err != nil {
 		return parsedValue{}, true, err
 	}
 	elseToken, ok, err := p.peekParserToken()
-	if err == nil && !ok {
-		elseToken, ok, err = p.peekParserTokenAfterDedent()
-	}
+
 	if err != nil {
 		return parsedValue{}, true, err
 	}
@@ -550,11 +569,69 @@ func (p *Parser) ifWithExpressionSource(source expressionSource, parentIndent, l
 	if !ok || elseBranchToken.indent <= parentIndent {
 		return parsedValue{}, true, fmt.Errorf("line %d: expected an indented else branch", line)
 	}
-	elseValue, err := p.branchValueWithExpression(elseBranchToken.indent, line)
+	elseValue, err := p.indentedValueWithExpression(line)
 	if err != nil {
 		return parsedValue{}, true, err
 	}
-	expression := &ConditionalExpr{ExprBase: ExprBase{Span: source.PhysicalSpan(start, end)}, Condition: condition, Then: thenValue.Expression, Else: elseValue.Expression}
+	expression := &ConditionalExpr{ExprBase: ExprBase{Span: source.PhysicalSpan(start, end)}, Condition: condition, Then: thenValue.Expression, Else: elseValue.Expression, ElseSpan: elseToken.span}
 
 	return parsedValue{Expression: expression}, true, nil
+}
+
+func (p *Parser) matchValue(line sourceToken) (parsedValue, error) {
+	tokens := p.sourceTokenLexemesInSpan(line.span)
+	if len(tokens) < 3 || p.sourceTokenLexemeText(tokens[len(tokens)-1]) != ":" {
+		return parsedValue{}, errors.New("expected match path: followed by indented cases")
+	}
+	span := tokenRange(tokens[1 : len(tokens)-1])
+	subject := p.source[span.Start:span.End]
+	if !qualifiedIdentifier(subject) || subject == "true" || subject == "false" || subject == "null" {
+		return parsedValue{}, syntaxDiagnostic(errors.New("match requires a stable name or dotted field path"), span)
+	}
+	node := &MatchExpr{ExprBase: ExprBase{Span: line.span}, Subject: &ReferenceExpr{ExprBase: ExprBase{Span: span}, Name: subject}}
+	first, ok, err := p.peekParserToken()
+	if err != nil {
+		return parsedValue{}, err
+	}
+	if !ok || first.indent <= line.indent {
+		return parsedValue{}, errors.New("match requires indented cases")
+	}
+	block, _, err := p.beginIndentedBlock(first.indent)
+	if err != nil {
+		return parsedValue{}, err
+	}
+	seen := map[string]bool{}
+	for {
+		arm, ok, err := p.peekParserToken()
+		if err != nil {
+			return parsedValue{}, err
+		}
+		if !ok {
+			break
+		}
+		tokens := p.sourceTokenLexemesInSpan(arm.span)
+		if arm.indent != first.indent || len(tokens) != 3 || p.sourceTokenLexemeText(tokens[0]) != "case" || tokens[1].lexeme.kind != sourceLexemeLiteral || p.sourceTokenLexemeText(tokens[2]) != ":" {
+			return parsedValue{}, syntaxDiagnostic(errors.New("expected case \"tag\": followed by a value"), arm.span)
+		}
+		tag, err := strconv.Unquote(p.sourceTokenLexemeText(tokens[1]))
+		if err != nil {
+			return parsedValue{}, syntaxDiagnostic(errors.New("expected a string literal tag"), tokens[1].span)
+		}
+		if seen[tag] {
+			return parsedValue{}, syntaxDiagnostic(fmt.Errorf("duplicate match case %q", tag), tokens[1].span)
+		}
+		seen[tag] = true
+		if err := p.consumeLine(arm); err != nil {
+			return parsedValue{}, err
+		}
+		body, err := p.indentedValueWithExpression(arm.lineNumber)
+		if err != nil {
+			return parsedValue{}, err
+		}
+		node.Cases = append(node.Cases, MatchCase{Tag: tag, TagSpan: tokens[1].span, Body: body.Expression})
+	}
+	if err := p.endIndentedBlock(block); err != nil {
+		return parsedValue{}, err
+	}
+	return parsedValue{Expression: node}, nil
 }

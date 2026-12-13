@@ -16,6 +16,7 @@ import (
 type Bundle struct {
 	Artifacts           []Artifact
 	resourceDescriptors []KubernetesResourceDescriptor
+	diffSchemas         map[string]*bundleDiffSchema
 }
 
 type functionBudget struct {
@@ -176,6 +177,9 @@ func LintAST(module ModuleAST) []Diagnostic {
 		case *TypeDeclaration:
 			if node.TypeSpec != nil {
 				dependencies[node.Name] = typeReferenceNames(semanticTypeFromSyntax(*node.TypeSpec))
+				if node.Constraint != "" {
+					dependencies[node.Name] = append(dependencies[node.Name], referenceRoot(node.Constraint))
+				}
 			}
 			if node.Exported {
 				roots = append(roots, node.Name)
@@ -428,6 +432,10 @@ func evaluateModuleASTRuntime(module ModuleAST, state *EvaluationState, entry bo
 		return nil, nil, err
 	}
 	functionContext := newFunctionCompilationContext(module, placeholders, state)
+	captures := constraintCaptures(module, state)
+	if err := prepareDomainConstraints(module, state, functionContext, captures); err != nil {
+		return nil, nil, err
+	}
 
 	bundle := &RuntimeBundle{}
 	var exports []RuntimeEntry
@@ -494,9 +502,12 @@ func evaluateModuleASTRuntime(module ModuleAST, state *EvaluationState, entry bo
 			}
 			addRuntimeDependencySourceLocation(&value, declaration.SourcePath, expression.ExprSpan())
 			if annotation != nil {
-				if err := checkRuntimeType(value, *annotation, state.Types, make(map[string]bool), state.Module.Analysis); err != nil {
+				if runtimeValueHasDeferred(value) {
+					bundle.PendingChecks = append(bundle.PendingChecks, RuntimeTypeCheck{Value: value, Annotation: *annotation, Types: maps.Clone(state.Types), Message: fmt.Sprintf("value %q does not match its type", declaration.Name)})
+				} else if err := checkRuntimeType(value, *annotation, state.Types, make(map[string]bool), state.moduleAnalysis()); err != nil {
 					return nil, nil, sourceDiagnostic(declaration.SourcePath, expression.ExprSpan(), fmt.Errorf("value %q does not match its type: %w", declaration.Name, err))
 				}
+				value.constraintContext = state.moduleAnalysis()
 				value.EnsureTyping().TypeProvenance = append(value.EnsureTyping().TypeProvenance, TypeProvenance{Type: *annotation, Types: maps.Clone(state.Types)})
 				state.StaticTypes[declaration.Name] = preserveBundleProvenance(analysis, *annotation, state.Types)
 			} else if known {
@@ -512,49 +523,13 @@ func evaluateModuleASTRuntime(module ModuleAST, state *EvaluationState, entry bo
 				exports = append(exports, RuntimeEntry{Key: declaration.Name, Value: lambda})
 			}
 		case *RuleDeclaration:
-			if declaration.Rule == nil {
-				return nil, nil, fmt.Errorf("line %d: missing Rule definition", line)
-			}
-			parameters := make([]RuleParameter, len(declaration.Rule.Parameters))
-			for index, parameter := range declaration.Rule.Parameters {
-				parameterType, err := resolveTypeFromSyntax(parameter.Type, state)
+			value := state.Environment[declaration.Name]
+			if value.Rule == nil {
+				var err error
+				value, err = compileRule(declaration, state)
 				if err != nil {
-					return nil, nil, sourceDiagnostic(declaration.SourcePath, parameter.Span, err)
+					return nil, nil, err
 				}
-				parameters[index] = RuleParameter{Name: parameter.Name, Type: parameterType, Span: parameter.Span}
-			}
-			rule := RuntimeRule{
-				Name: declaration.Name, Identity: new(runtimeRuleIdentity), ParameterDefinitions: parameters,
-				Closure: maps.Clone(state.Environment), StaticTypes: maps.Clone(state.StaticTypes), Types: maps.Clone(state.Types), ModuleContext: state.Module,
-			}
-			value := RuntimeValue{Value: runtimeValueData{Kind: Rule, Span: declaration.Span, SourcePath: declaration.SourcePath}, Rule: &rule}
-			state.Environment[declaration.Name] = value
-			ruleParameters := make([]FunctionTypeParameter, len(declaration.Rule.Parameters))
-			for index, parameter := range declaration.Rule.Parameters {
-				ruleParameters[index] = FunctionTypeParameter{Name: parameter.Name, Type: parameters[index].Type}
-			}
-			ruleResult := ResolvedType{Name: typeBool}
-			state.StaticTypes[declaration.Name] = TypeAnalysis{Type: ResolvedType{Name: typeFunction, Parameters: ruleParameters, ReturnType: &ruleResult}}
-			ruleStaticTypes := maps.Clone(rule.StaticTypes)
-			for _, parameter := range rule.ParameterDefinitions {
-				ruleStaticTypes[parameter.Name] = TypeAnalysis{Type: parameter.Type}
-			}
-			ruleState := *state
-			ruleState.Environment = rule.Closure
-			ruleState.StaticTypes = ruleStaticTypes
-			for _, requirement := range declaration.Rule.Requirements {
-				ruleState.SourcePath = requirement.SourcePath
-				expression, supported, err := typedExpressionFromExpr(requirement.Expression, &ruleState)
-				if err != nil {
-					return nil, nil, sourceDiagnostic(requirement.SourcePath, requirement.Span, fmt.Errorf("line %d: rule %q require %q: %w", requirement.Line, declaration.Name, requirement.Source, err))
-				}
-				if !supported {
-					return nil, nil, sourceDiagnostic(requirement.SourcePath, requirement.Span, fmt.Errorf("line %d: rule %q require %q uses an unsupported expression", requirement.Line, declaration.Name, requirement.Source))
-				}
-				rule.Requirements = append(rule.Requirements, typedRuleRequirement{
-					Expression: expression, Source: requirement.Source, Message: requirement.Message, SourcePath: requirement.SourcePath,
-					Line: requirement.Line, Span: requirement.Span,
-				})
 			}
 			if declaration.Exported {
 				exports = append(exports, RuntimeEntry{Key: declaration.Name, Value: value})
@@ -690,6 +665,9 @@ func evaluateModuleASTRuntime(module ModuleAST, state *EvaluationState, entry bo
 		}
 	}
 
+	for i := range exports {
+		exports[i].constraintCapture = captures[exports[i].Key]
+	}
 	return exports, bundle, nil
 }
 
@@ -1334,4 +1312,53 @@ func kindName(kind Kind) string {
 	default:
 		return "unknown value"
 	}
+}
+
+func compileRule(declaration *RuleDeclaration, state *EvaluationState) (RuntimeValue, error) {
+	line := declaration.Line
+	if declaration.Rule == nil {
+		return RuntimeValue{}, fmt.Errorf("line %d: missing Rule definition", line)
+	}
+	parameters := make([]RuleParameter, len(declaration.Rule.Parameters))
+	for index, parameter := range declaration.Rule.Parameters {
+		parameterType, err := resolveTypeFromSyntax(parameter.Type, state)
+		if err != nil {
+			return RuntimeValue{}, sourceDiagnostic(declaration.SourcePath, parameter.Span, err)
+		}
+		parameters[index] = RuleParameter{Name: parameter.Name, Type: parameterType, Span: parameter.Span}
+	}
+	rule := RuntimeRule{
+		Name: declaration.Name, Identity: new(runtimeRuleIdentity), ParameterDefinitions: parameters,
+		Closure: maps.Clone(state.Environment), StaticTypes: maps.Clone(state.StaticTypes), Types: maps.Clone(state.Types), ModuleContext: state.Module,
+	}
+	value := RuntimeValue{Value: runtimeValueData{Kind: Rule, Span: declaration.Span, SourcePath: declaration.SourcePath}, Rule: &rule}
+	state.Environment[declaration.Name] = value
+	ruleParameters := make([]FunctionTypeParameter, len(declaration.Rule.Parameters))
+	for index, parameter := range declaration.Rule.Parameters {
+		ruleParameters[index] = FunctionTypeParameter{Name: parameter.Name, Type: parameters[index].Type}
+	}
+	ruleResult := ResolvedType{Name: typeBool}
+	state.StaticTypes[declaration.Name] = TypeAnalysis{Type: ResolvedType{Name: typeFunction, Parameters: ruleParameters, ReturnType: &ruleResult}}
+	ruleStaticTypes := maps.Clone(rule.StaticTypes)
+	for _, parameter := range rule.ParameterDefinitions {
+		ruleStaticTypes[parameter.Name] = TypeAnalysis{Type: parameter.Type}
+	}
+	ruleState := *state
+	ruleState.Environment = rule.Closure
+	ruleState.StaticTypes = ruleStaticTypes
+	for _, requirement := range declaration.Rule.Requirements {
+		ruleState.SourcePath = requirement.SourcePath
+		expression, supported, err := typedExpressionFromExpr(requirement.Expression, &ruleState)
+		if err != nil {
+			return RuntimeValue{}, sourceDiagnostic(requirement.SourcePath, requirement.Span, fmt.Errorf("line %d: rule %q require %q: %w", requirement.Line, declaration.Name, requirement.Source, err))
+		}
+		if !supported {
+			return RuntimeValue{}, sourceDiagnostic(requirement.SourcePath, requirement.Span, fmt.Errorf("line %d: rule %q require %q uses an unsupported expression", requirement.Line, declaration.Name, requirement.Source))
+		}
+		rule.Requirements = append(rule.Requirements, typedRuleRequirement{
+			Expression: expression, Source: requirement.Source, Message: requirement.Message, SourcePath: requirement.SourcePath,
+			Line: requirement.Line, Span: requirement.Span,
+		})
+	}
+	return value, nil
 }

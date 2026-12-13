@@ -25,7 +25,7 @@ emit second
 emit {
   "len": len(xs),
   "in": 2 in xs,
-  "contains": lists.contains(xs, 2),
+  "contains": 2 in xs,
   "mapped": lists.map(xs, fn(v) => v + 1),
   "filtered": lists.filter(xs, fn(v) => v > 1),
   "key": "a" in m,

@@ -101,7 +101,19 @@ func TestEvaluationServiceSupportsSavedFileInput(t *testing.T) {
 func TestEvaluationServiceSupportsOptionsAndLifecycleOperationOnProjectInput(t *testing.T) {
 	t.Parallel()
 
-	source := `let hook = lifecycle.attach({apiVersion: "v1", kind: "ConfigMap", metadata: {name: "sample"}}, ["before.delete"], 0, false, [])
+	source := `import "std:lifecycle" as lifecycle
+let resource =
+  apiVersion: "v1"
+  kind: "ConfigMap"
+  metadata:
+    name: "sample"
+let options: lifecycle.AttachOptions =
+  events:
+    - "before.delete"
+  priority: 0
+  wait: false
+  cleanup: []
+let hook = lifecycle.attach(resource, options)
 emit hook
 `
 	result, err := (EvaluationService{}).Run(t.Context(), EvaluationRequest{

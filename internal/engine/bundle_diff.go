@@ -72,8 +72,14 @@ func diffBundlesWithCatalogsAndVersion(before, after Bundle, beforeCatalog, afte
 	if err != nil {
 		return nil, fmt.Errorf("resolve after Resource scopes: %w", err)
 	}
-	beforeArtifacts := indexBundleDiffArtifacts(before, beforeScopes)
-	afterArtifacts := indexBundleDiffArtifacts(after, afterScopes)
+	beforeArtifacts, err := indexBundleDiffArtifacts(before, beforeScopes)
+	if err != nil {
+		return nil, fmt.Errorf("index before Bundle: %w", err)
+	}
+	afterArtifacts, err := indexBundleDiffArtifacts(after, afterScopes)
+	if err != nil {
+		return nil, fmt.Errorf("index after Bundle: %w", err)
+	}
 	beforeSchemas, err := bundleDiffSchemas(before, version)
 	if err != nil {
 		return nil, fmt.Errorf("resolve before Resource schemas: %w", err)
@@ -115,11 +121,23 @@ func diffBundlesWithCatalogsAndVersion(before, after Bundle, beforeCatalog, afte
 	return changes, nil
 }
 
-func indexBundleDiffArtifacts(bundle Bundle, scopes kubernetesResourceScopeIndex) []bundleDiffArtifact {
+func indexBundleDiffArtifacts(bundle Bundle, scopes kubernetesResourceScopeIndex) ([]bundleDiffArtifact, error) {
 	artifacts := make([]bundleDiffArtifact, len(bundle.Artifacts))
 	occurrences := make(map[string]int, len(bundle.Artifacts))
+	identities := make(map[string]bool)
 	for index, artifact := range bundle.Artifacts {
+		id := artifact.Lifecycle.Identity
+		if id != "" {
+			if identities[id] {
+				return nil, fmt.Errorf("artifact %d repeats lifecycle identity %q", index+1, id)
+			}
+			identities[id] = true
+		}
 		resourceIdentity, matchKey, ok := bundleResourceIdentity(artifact.Value, scopes)
+		if !ok && id != "" {
+			artifacts[index] = bundleDiffArtifact{artifact: artifact, identity: fmt.Sprintf("artifact[%q]", id), key: "identity:" + id}
+			continue
+		}
 		if !ok {
 			identity := fmt.Sprintf("artifact[%d]", index)
 			artifacts[index] = bundleDiffArtifact{artifact: artifact, identity: identity, key: fmt.Sprintf("artifact:%d", index)}
@@ -137,7 +155,7 @@ func indexBundleDiffArtifacts(bundle Bundle, scopes kubernetesResourceScopeIndex
 		artifacts[index] = bundleDiffArtifact{artifact: artifact, identity: identity, key: key}
 	}
 
-	return artifacts
+	return artifacts, nil
 }
 
 func bundleResourceIdentity(value Value, scopes kubernetesResourceScopeIndex) (string, string, bool) {
@@ -322,7 +340,7 @@ func diffMapString(value Value, key string) (string, bool) {
 }
 
 func sameLifecycle(left, right Lifecycle) bool {
-	return equalStringSlice(left.Events, right.Events) && left.Priority == right.Priority && equalStringSlice(left.Cleanup, right.Cleanup) && left.Wait == right.Wait && left.Origin == right.Origin
+	return left.Identity == right.Identity && equalStringSlice(left.Events, right.Events) && left.Priority == right.Priority && equalStringSlice(left.Cleanup, right.Cleanup) && left.Wait == right.Wait && left.Origin == right.Origin
 }
 
 func equalStringSlice(left, right []string) bool {
@@ -339,7 +357,7 @@ func equalStringSlice(left, right []string) bool {
 }
 
 func formatLifecycle(lifecycle Lifecycle) string {
-	return fmt.Sprintf("events=%v priority=%d cleanup=%v wait=%t origin=%q", lifecycle.Events, lifecycle.Priority, lifecycle.Cleanup, lifecycle.Wait, lifecycle.Origin)
+	return fmt.Sprintf("events=%v priority=%d cleanup=%v wait=%t origin=%q identity=%q", lifecycle.Events, lifecycle.Priority, lifecycle.Cleanup, lifecycle.Wait, lifecycle.Origin, lifecycle.Identity)
 }
 
 func formatDiffValue(value Value) string {

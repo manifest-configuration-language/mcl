@@ -19,6 +19,7 @@ import (
 
 	"github.com/manifest-configuration-language/mcl/internal/app"
 	"github.com/manifest-configuration-language/mcl/internal/lsp"
+	sourcepkg "github.com/manifest-configuration-language/mcl/internal/source"
 	"github.com/manifest-configuration-language/mcl/internal/sourceindex"
 	"github.com/manifest-configuration-language/mcl/pkg/mcl"
 	"github.com/rivo/uniseg"
@@ -32,7 +33,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil {
-		diagnostics := sourceDiagnostics(err)
+		diagnostics := sourcepkg.CollectDiagnostics(err)
 		if len(diagnostics) == 0 {
 			fmt.Fprintln(os.Stderr, "mcl:", err)
 		}
@@ -43,28 +44,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Run 'mcl help' to see available commands and flags.")
 		os.Exit(1)
 	}
-}
-
-func sourceDiagnostics(err error) []mcl.SourceDiagnosticError {
-	if err == nil {
-		return nil
-	}
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		var diagnostics []mcl.SourceDiagnosticError
-		for _, child := range joined.Unwrap() {
-			diagnostics = append(diagnostics, sourceDiagnostics(child)...)
-		}
-
-		return diagnostics
-	}
-	if diagnostic, ok := mcl.SourceDiagnosticFromError(err); ok {
-		return []mcl.SourceDiagnosticError{diagnostic}
-	}
-	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
-		return sourceDiagnostics(wrapped.Unwrap())
-	}
-
-	return nil
 }
 
 func sourceDiagnosticWithPath(err error, path string) error {
@@ -98,7 +77,7 @@ func writeSourceDiagnostic(writer io.Writer, diagnostic mcl.SourceDiagnosticErro
 		location = fmt.Sprintf("%s:%d:%d", path, line, column)
 		fmt.Fprintf(writer, "  %s: %s: %s\n", location, diagnostic.Code, diagnostic.DisplayMessage())
 		if !diagnostic.OmitSourceSnippet {
-			printSourceLine(line, column, lineText)
+			printSourceLine(writer, line, column, lineText)
 		}
 	} else {
 		fmt.Fprintf(writer, "  %s: %s: %s\n", location, diagnostic.Code, diagnostic.DisplayMessage())
@@ -115,7 +94,7 @@ func writeSourceDiagnostic(writer io.Writer, diagnostic mcl.SourceDiagnosticErro
 			relatedLocation = fmt.Sprintf("%s:%d:%d", relatedPath, line, column)
 			fmt.Fprintf(writer, "  related: %s: %s\n", relatedLocation, related.Message)
 			if !diagnostic.OmitSourceSnippet {
-				printSourceLine(line, column, lineText)
+				printSourceLine(writer, line, column, lineText)
 			}
 		} else {
 			fmt.Fprintf(writer, "  related: %s: %s\n", relatedLocation, related.Message)
@@ -152,10 +131,10 @@ func sourceLineAtIndex(index *sourceindex.Index, source []byte, offset int) (int
 	return line, column, string(lineText)
 }
 
-func printSourceLine(line, column int, text string) {
+func printSourceLine(writer io.Writer, line, column int, text string) {
 	prefix := fmt.Sprintf("    %d | ", line)
-	fmt.Fprintf(os.Stderr, "%s%s\n", prefix, text)
-	fmt.Fprintf(os.Stderr, "%s%s^\n", strings.Repeat(" ", len(prefix)-2)+"| ", strings.Repeat(" ", max(column-1, 0)))
+	fmt.Fprintf(writer, "%s%s\n", prefix, text)
+	fmt.Fprintf(writer, "%s%s^\n", strings.Repeat(" ", len(prefix)-2)+"| ", strings.Repeat(" ", max(column-1, 0)))
 }
 
 func terminalColumn(text []byte, initialColumn int) int {
@@ -309,7 +288,7 @@ func newExplainCommand() *cobra.Command {
 				return err
 			}
 
-			return explainCommand(command.Context(), args[0], apiVersion, kind, name, namespace, phase, operation, path, parameters, commandEvaluationOptions(command, allowNondeterministicOutput, sources))
+			return explainCommand(command.Context(), command.OutOrStdout(), args[0], apiVersion, kind, name, namespace, phase, operation, path, parameters, commandEvaluationOptions(command, allowNondeterministicOutput, sources))
 		},
 	}
 	command.Flags().String("api-version", "", "Kubernetes API version (required)")
@@ -377,6 +356,7 @@ func newFormatCommand() *cobra.Command {
 	}
 	command.Flags().BoolP("write", "w", false, "write formatted source to the input file")
 	command.Flags().Bool("check", false, "return an error when source is not formatted")
+	command.MarkFlagsMutuallyExclusive("write", "check")
 
 	return command
 }
@@ -647,7 +627,7 @@ func printLintDiagnostic(path string, source []byte, index *sourceindex.Index, d
 	}
 	line, column, lineText := sourceLineAtIndex(index, source, diagnostic.Span.Start)
 	fmt.Fprintf(os.Stderr, "%s:%d:%d: warning [%s]: %s\n", path, line, column, diagnostic.Code, diagnostic.Message)
-	printSourceLine(line, column, lineText)
+	printSourceLine(os.Stderr, line, column, lineText)
 }
 
 func diffCommand(ctx context.Context, beforePath, afterPath, operation string, parameters map[string]jsontext.Value, evaluationOptions mcl.EvaluationOptions) error {
@@ -941,19 +921,6 @@ func validateManagedOperationOutputDirectory(directory string) error {
 	}
 
 	return nil
-}
-
-func formatCommand(args []string) error {
-	command := newFormatCommand()
-	if err := command.ParseFlags(args); err != nil {
-		return err
-	}
-	parsedArgs := command.Flags().Args()
-	if err := command.Args(command, parsedArgs); err != nil {
-		return err
-	}
-
-	return command.RunE(command, parsedArgs)
 }
 
 func formatFile(path string, write, check bool) error {

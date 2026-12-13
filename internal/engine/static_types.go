@@ -18,11 +18,19 @@ func staticIndexKeyIs(key ResolvedType, expected string, types map[string]Resolv
 	return known && (key.Name == expected || key.Name == typeAny)
 }
 
-func mergeStaticTypes(base, patch ResolvedType, types map[string]ResolvedType) (ResolvedType, bool, error) {
+func mergeStaticPatch(base, patch ResolvedType, types map[string]ResolvedType, expression Expr) (ResolvedType, bool, error) {
 	resolvedBase, baseKnown := resolveStaticAlias(base, types, make(map[string]bool))
 	resolvedPatch, patchKnown := resolveStaticAlias(patch, types, make(map[string]bool))
 	if !baseKnown || !patchKnown {
 		return ResolvedType{}, false, nil
+	}
+	if resolvedBase.Name == typeNode && len(resolvedBase.Arguments) == 1 {
+		inner, ok, err := mergeStaticPatch(resolvedBase.Arguments[0], patch, types, expression)
+		if !ok || err != nil {
+			return ResolvedType{}, ok, err
+		}
+		resolvedBase.Arguments = []ResolvedType{inner}
+		return resolvedBase, true, nil
 	}
 	if resolvedPatch.Name == typeNull {
 		matches, known := staticTypeAssignable(resolvedPatch, base, types)
@@ -74,8 +82,26 @@ func mergeStaticTypes(base, patch ResolvedType, types map[string]ResolvedType) (
 	}
 	if resolvedBase.Fields != nil && resolvedPatch.Fields != nil {
 		fields := slices.Clone(resolvedBase.Fields)
+		entries := make(map[string]ExprMapEntry)
+		if mapping, ok := expression.(*MapExpr); ok {
+			for _, entry := range mapping.Entries {
+				if entry.KeyExpr == nil {
+					entries[entry.Key] = entry
+				}
+			}
+		}
 		for _, patchField := range resolvedPatch.Fields {
+			entry := entries[patchField.Name]
 			index := slices.IndexFunc(fields, func(field TypeField) bool { return field.Name == patchField.Name })
+			if entry.Replace {
+				if index >= 0 {
+					fields[index] = patchField
+					continue
+				}
+				if !resolvedBase.OpenRecord && resolvedBase.Element == nil {
+					return ResolvedType{}, false, fmt.Errorf("replace requires an existing field %q", patchField.Name)
+				}
+			}
 			if index < 0 {
 				additionalType := resolvedBase.AdditionalProperties
 				if resolvedBase.Name == typeMap && resolvedBase.Element != nil {
@@ -114,7 +140,7 @@ func mergeStaticTypes(base, patch ResolvedType, types map[string]ResolvedType) (
 
 				continue
 			}
-			merged, known, err := mergeStaticTypes(fields[index].Type, patchField.Type, types)
+			merged, known, err := mergeStaticPatch(fields[index].Type, patchField.Type, types, entry.Value)
 			if err != nil {
 				return ResolvedType{}, false, fmt.Errorf("field %q: %w", patchField.Name, err)
 			}
@@ -149,11 +175,22 @@ func removeStaticTypePath(typeExpr ResolvedType, path []string, types map[string
 	schemaID := typeExpr.SchemaID
 	scopeID := typeExpr.ScopeID
 	resolved, known := resolveStaticAlias(typeExpr, types, make(map[string]bool))
+	if known && resolved.Name == typeNode && len(resolved.Arguments) == 1 {
+		inner, ok, err := removeStaticTypePath(resolved.Arguments[0], path, types)
+		if err != nil || !ok {
+			return ResolvedType{}, ok, err
+		}
+		resolved.Arguments = []ResolvedType{inner}
+		return resolved, true, nil
+	}
+	if known && (resolved.Name == typeAny || resolved.Name == typeMap && resolved.Fields == nil) {
+		return resolved, true, nil
+	}
 	if !known || resolved.Fields == nil {
 		return ResolvedType{}, false, nil
 	}
 	resolved.Fields = slices.Clone(resolved.Fields)
-	if len(path) == 0 || path[0] == "" {
+	if len(path) == 0 {
 		return ResolvedType{}, false, errors.New("invalid field path")
 	}
 	index := slices.IndexFunc(resolved.Fields, func(field TypeField) bool { return field.Name == path[0] })
@@ -176,59 +213,6 @@ func removeStaticTypePath(typeExpr ResolvedType, path []string, types map[string
 	resolved.ScopeID = scopeID
 
 	return resolved, true, nil
-}
-
-func inferStaticOptionalReference(text string, bindings map[string]TypeAnalysis, types map[string]ResolvedType) (ResolvedType, bool, error) {
-	root := referenceRoot(text)
-	binding, exists := bindings[root]
-	if !exists {
-		return ResolvedType{}, false, nil
-	}
-	current := binding.Type
-	rest := text[len(root):]
-	chain := false
-	for rest != "" {
-		if strings.HasPrefix(rest, "?.") {
-			rest = rest[2:]
-			chain = true
-		} else if strings.HasPrefix(rest, ".") {
-			rest = rest[1:]
-		} else {
-			return ResolvedType{}, false, nil
-		}
-		fieldEnd := len(rest)
-		if next := strings.Index(rest, "?."); next >= 0 && next < fieldEnd {
-			fieldEnd = next
-		}
-		if next := strings.IndexByte(rest, '.'); next >= 0 && next < fieldEnd {
-			fieldEnd = next
-		}
-		field := rest[:fieldEnd]
-		if field == "" {
-			return ResolvedType{}, false, nil
-		}
-		rest = rest[fieldEnd:]
-		fieldType, known, found, optional := staticField(current, field, types, make(map[string]bool))
-		if !known {
-			return ResolvedType{}, false, nil
-		}
-		if !found {
-			if chain {
-				return ResolvedType{Name: typeNull}, true, nil
-			}
-
-			return ResolvedType{}, false, fmt.Errorf("field %q does not exist in the inferred type", field)
-		}
-		if optional && !chain {
-			return ResolvedType{}, false, nil
-		}
-		current = fieldType
-	}
-	if !chain {
-		return ResolvedType{}, false, nil
-	}
-
-	return joinStaticTypes(current, ResolvedType{Name: typeNull}), true, nil
 }
 
 func removeNullStaticType(typeExpr ResolvedType) (ResolvedType, bool) {
@@ -390,9 +374,7 @@ func staticFunctionName(reference string, bindings map[string]TypeAnalysis, type
 
 		return "", false
 	}
-	_, exists := standardFunctions[reference]
-
-	return reference, exists
+	return reference, IsPrelude(reference)
 }
 
 func staticListElement(typeExpr ResolvedType, types map[string]ResolvedType) (ResolvedType, bool) {
@@ -450,36 +432,6 @@ func staticLenType(typeExpr ResolvedType, types map[string]ResolvedType) bool {
 	}
 
 	return resolved.Name == typeAny || resolved.Name == typeString || resolved.Name == typeList || resolved.Name == typeMap || resolved.Fields != nil || resolved.OpenRecord
-}
-
-func staticContainsContainer(typeExpr ResolvedType, types map[string]ResolvedType) (bool, bool) {
-	resolved, known := resolveStaticAlias(typeExpr, types, make(map[string]bool))
-	if !known {
-		return false, false
-	}
-	if resolved.Name == typeNode && len(resolved.Arguments) == 1 {
-		return staticContainsContainer(resolved.Arguments[0], types)
-	}
-	if len(resolved.Options) > 0 {
-		includesString := false
-		for _, option := range resolved.Options {
-			valid, optionIncludesString := staticContainsContainer(option, types)
-			if !valid {
-				return false, false
-			}
-			includesString = includesString || optionIncludesString
-		}
-
-		return true, includesString
-	}
-	if resolved.Name == typeAny || resolved.Name == typeList {
-		return true, false
-	}
-	if resolved.Name == typeString {
-		return true, true
-	}
-
-	return false, false
 }
 
 func staticMapType(typeExpr ResolvedType, types map[string]ResolvedType) bool {
@@ -883,7 +835,7 @@ func staticTypeAssignable(inferred, expected ResolvedType, types map[string]Reso
 				return false, inferred.ReturnType != nil
 			}
 			for index := range inferred.Parameters {
-				if expected.Parameters[index].Optional && !inferred.Parameters[index].Optional {
+				if expected.Parameters[index].Optional != inferred.Parameters[index].Optional || (expected.Parameters[index].Optional && expected.Parameters[index].Name != inferred.Parameters[index].Name) {
 					return false, true
 				}
 				matches, known := staticTypeAssignable(expected.Parameters[index].Type, inferred.Parameters[index].Type, types, analyses...)
@@ -1319,6 +1271,9 @@ func inheritStaticTypeScope(typeExpr ResolvedType, scope TypeScopeID) ResolvedTy
 
 func expandStaticTypeAliases(typeExpr ResolvedType, types map[string]ResolvedType, analysis *TypeAnalysisContext, resolving map[string]bool) ResolvedType {
 	if resolved, known := resolveStaticAlias(typeExpr, types, resolving, analysis); known {
+		if len(typeExpr.ConstraintIDs) > 0 && !slices.Equal(typeExpr.ConstraintIDs, resolved.ConstraintIDs) {
+			resolved.ConstraintIDs = append(slices.Clone(resolved.ConstraintIDs), typeExpr.ConstraintIDs...)
+		}
 		typeExpr = resolved
 	}
 	for index := range typeExpr.Options {

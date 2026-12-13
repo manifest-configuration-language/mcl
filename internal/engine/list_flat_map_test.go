@@ -13,8 +13,9 @@ func TestEvaluateListsFlatMap(t *testing.T) {
 
 let values: List<Int> = [1, 2]
 let emptyValues: List<Int> = []
-fn expand(value: Int) -> List<Int> = [value, value + 10]
-let expanded: List<Int> = lists.flatMap(values = values, transform = expand)
+fn expand(value: Int) -> List<Int>:
+  [value, value + 10]
+let expanded: List<Int> = lists.flatMap(values, expand)
 let empty: List<Int> = lists.flatMap(emptyValues, fn(value) => [value])
 emit each expanded
 emit each empty
@@ -42,7 +43,7 @@ func TestEvaluateListsFlatMapResolvesDeferredListResults(t *testing.T) {
 
 let settings = node:
   enabled: true
-fn expand(value: Int) -> List<Int> =
+fn expand(value: Int) -> List<Int>:
   if ref(settings).enabled:
     [value, value + 10]
   else:
@@ -90,7 +91,8 @@ func TestEvaluateListsFlatMapRejectsNonListCallback(t *testing.T) {
 
 	const source = `import "std:list" as lists
 
-fn scalar(value: Int) -> Int = value
+fn scalar(value: Int) -> Int:
+  value
 let values: List<Int> = [1]
 let expanded = lists.flatMap(values, scalar)
 emit each expanded
@@ -105,7 +107,8 @@ func TestEvaluateListsFlatMapRejectsNonListAnyCallbackResult(t *testing.T) {
 
 	const source = `import "std:list" as lists
 
-fn scalar(value: Int) -> Any = value
+fn scalar(value: Int) -> Any:
+  value
 let values: List<Int> = [1]
 let expanded = lists.flatMap(values, scalar)
 emit each expanded
@@ -122,7 +125,7 @@ func TestEvaluateListsFlatMapRejectsDeferredNonListCallbackResult(t *testing.T) 
 
 let settings = node:
   enabled: true
-fn scalar(value: Int) -> Any =
+fn scalar(value: Int) -> Any:
   if ref(settings).enabled:
     value
   else:

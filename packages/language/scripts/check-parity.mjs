@@ -29,19 +29,6 @@ function hasSyntaxError(tree) {
   return hasError;
 }
 
-const validFixtures = [
-  resolve(packageRoot, "parity-fixtures/basic.mcl"),
-  resolve(packageRoot, "parity-fixtures/types.mcl"),
-  resolve(packageRoot, "parity-fixtures/blocks.mcl"),
-  resolve(packageRoot, "parity-fixtures/without.mcl"),
-  resolve(packageRoot, "parity-fixtures/descendants-validation.mcl"),
-  resolve(packageRoot, "parity-fixtures/advanced-constructs.mcl"),
-  resolve(packageRoot, "parity-fixtures/multiline-string-escaped-delimiter.mcl"),
-  resolve(packageRoot, "parity-fixtures/block-expressions.mcl"),
-  resolve(packageRoot, "parity-fixtures/keyword-identifier.mcl"),
-  resolve(packageRoot, "parity-fixtures/numbers.mcl"),
-];
-
 async function findMclFiles(directory) {
   const entries = await readdir(directory, { withFileTypes: true });
   const nested = await Promise.all(entries.map((entry) => {
@@ -51,6 +38,9 @@ async function findMclFiles(directory) {
   return nested.flat();
 }
 
+const validFixtures = await findMclFiles(resolve(packageRoot, "parity-fixtures/valid"));
+const invalidFixtures = await findMclFiles(resolve(packageRoot, "parity-fixtures/invalid"));
+if (!validFixtures.length || !invalidFixtures.length) throw new Error("Missing syntax parity fixtures");
 validFixtures.push(...await findMclFiles(resolve(repositoryRoot, "cmd/mcl-wasm/testdata/examples")));
 
 const temporaryDirectory = await mkdtemp(join(tmpdir(), "mcl-language-parity-"));
@@ -67,10 +57,11 @@ try {
     if (hasSyntaxError(tree)) throw new Error(`Lezer parser rejected valid fixture ${fixture}`);
     const go = spawnSync(mclBinary, ["fmt", fixturePath], { cwd: repositoryRoot, encoding: "utf8" });
     if (go.error || go.status !== 0) throw new Error(`Go parser rejected fixture ${fixture}: ${go.error ?? go.stderr}`);
+    if (hasSyntaxError(parser.parse(go.stdout))) throw new Error(`Lezer rejected formatted fixture ${fixture}`);
   }
 
-  for (const invalidFixture of ["invalid.mcl", "invalid-unsupported-operator.mcl"]) {
-    const invalidPath = resolve(packageRoot, "parity-fixtures", invalidFixture);
+  for (const invalidPath of invalidFixtures) {
+    const invalidFixture = invalidPath.slice(repositoryRoot.length + 1);
     const invalidSource = await readFile(invalidPath, "utf8");
     if (!hasSyntaxError(parser.parse(invalidSource))) {
       throw new Error(`Lezer parser accepted invalid fixture ${invalidFixture}`);

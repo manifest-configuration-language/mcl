@@ -122,7 +122,6 @@ type Parser struct {
 	lastLineCursorLineNumber int
 	lastLineCursorToken      sourceToken
 	lastTopLevelLineNumber   int
-	stopElseIndent           int
 	source                   string
 	continued                *continuedSource
 	literals                 map[SourceSpan]string
@@ -238,152 +237,15 @@ func parseASTWithLexedTokens(source string, tokens []sourceToken) (module Module
 			continue
 		}
 		if keyword == "validate" && !header.exported {
-			lineTokens = parser.sourceTokenLexemesInSpan(lineToken.span)
 			if phase < 2 {
 				return ModuleAST{}, fmt.Errorf("line %d: validate statements must follow emit statements", lineToken.lineNumber)
 			}
-			usingIndex := -1
-			parenDepth, bracketDepth, braceDepth := 0, 0, 0
-			for index, token := range lineTokens {
-				lexeme := token.lexeme
-				if lexeme.kind == sourceLexemeIdentifier && parser.sourceTokenLexemeText(token) == "using" && parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
-					usingIndex = index
-
-					break
-				}
-				if lexeme.kind != sourceLexemeSymbol {
-					continue
-				}
-				switch parser.sourceTokenLexemeText(token) {
-				case "(":
-					parenDepth++
-				case ")":
-					parenDepth--
-				case "[":
-					bracketDepth++
-				case "]":
-					bracketDepth--
-				case "{":
-					braceDepth++
-				case "}":
-					braceDepth--
-				}
-			}
-			if usingIndex < 0 {
-				return ModuleAST{}, fmt.Errorf("line %d: expected validate value using ruleReference", lineToken.lineNumber)
-			}
-			if usingIndex == 0 || usingIndex+1 >= len(lineTokens) {
-				return ModuleAST{}, fmt.Errorf("line %d: expected validate value using ruleReference", lineToken.lineNumber)
-			}
-			targetSpan := parser.trimSourceSpan(SourceSpan{Start: header.keyword.span.End, End: lineTokens[usingIndex].span.Start})
-			ruleSpan := parser.trimSourceSpan(SourceSpan{Start: lineTokens[usingIndex].span.End, End: lineToken.span.End})
-			if targetSpan.Start == targetSpan.End || ruleSpan.Start == ruleSpan.End {
-				return ModuleAST{}, fmt.Errorf("line %d: expected validate value using ruleReference", lineToken.lineNumber)
-			}
-			var target Expr
-			output := false
-			var queryType *TypeExpr
-			var querySchema *TypeExpr
-			var queryWhere Expr
-			var querySpan SourceSpan
-			queryMinMatches := 0
-			queryMinMatchesSet := false
-			var err error
-			each := false
-			targetTokenIndex := 1
-			if targetTokenIndex < usingIndex && lineTokens[targetTokenIndex].lexeme.kind == sourceLexemeIdentifier && parser.sourceTokenLexemeText(lineTokens[targetTokenIndex]) == "each" {
-				each = true
-			}
-			if each {
-				querySpan = parser.trimSourceSpan(SourceSpan{Start: lineTokens[targetTokenIndex].span.End, End: targetSpan.End})
-				if querySpan.Start == querySpan.End {
-					return ModuleAST{}, fmt.Errorf("line %d: expected each descendants(output, Type[, minMatches = count]), descendants(output, where = lambda[, minMatches = count]), or descendants(output, select = bySchema(Type)[, minMatches = count])", lineToken.lineNumber)
-				}
-				queryExpression, err := parser.parseExpressionSourceSpan(querySpan)
-				if err != nil {
-					return ModuleAST{}, fmt.Errorf("line %d: descendants query: %w", lineToken.lineNumber, err)
-				}
-				call, isCall := queryExpression.(*CallExpr)
-				callee, isReference := callCalleeReference(call)
-				if !isCall || !isReference || callee.Name != "descendants" || len(call.Arguments) < 2 || len(call.Arguments) > 3 || len(call.ArgumentNames) != len(call.Arguments) || call.ArgumentNames[0] != "" || call.ArgumentNames[1] != "" && call.ArgumentNames[1] != "where" && call.ArgumentNames[1] != "select" {
-					return ModuleAST{}, fmt.Errorf("line %d: expected descendants query", lineToken.lineNumber)
-				}
-				querySpan = parser.expressionTreeSpan(queryExpression)
-				if len(call.Arguments) == 3 {
-					minimum, isInteger := call.Arguments[2].(*IntegerExpr)
-					if call.ArgumentNames[2] != "minMatches" || !isInteger {
-						return ModuleAST{}, fmt.Errorf("line %d: descendants minMatches expects an integer literal", lineToken.lineNumber)
-					}
-					queryMinMatches, err = strconv.Atoi(minimum.Value)
-					if err != nil || queryMinMatches < 0 || queryMinMatches > maxIterations {
-						return ModuleAST{}, fmt.Errorf("line %d: descendants minMatches must be between 0 and %d", lineToken.lineNumber, maxIterations)
-					}
-					queryMinMatchesSet = true
-				}
-				firstArgument, isReference := call.Arguments[0].(*ReferenceExpr)
-				if !isReference || firstArgument.Name != "output" {
-					return ModuleAST{}, fmt.Errorf("line %d: descendants expects output as its first argument", lineToken.lineNumber)
-				}
-				switch call.ArgumentNames[1] {
-				case "where":
-					lambda, isLambda := call.Arguments[1].(*LambdaExpr)
-					if !isLambda || len(lambda.Parameters) != 1 {
-						return ModuleAST{}, fmt.Errorf("line %d: descendants where expects a one-argument lambda", lineToken.lineNumber)
-					}
-					queryWhere = call.Arguments[1]
-				case "select":
-					selector, isCall := call.Arguments[1].(*CallExpr)
-					selectorName, selectorIsReference := callCalleeReference(selector)
-					if !isCall || !selectorIsReference || selectorName.Name != "bySchema" || len(selector.Arguments) != 1 || len(selector.ArgumentNames) != 1 || selector.ArgumentNames[0] != "" {
-						return ModuleAST{}, fmt.Errorf("line %d: descendants select expects bySchema(Type)", lineToken.lineNumber)
-					}
-					typeExpr, err := parser.parseTypeExpressionSourceSpan(selector.Arguments[0].ExprSpan())
-					if err != nil {
-						return ModuleAST{}, fmt.Errorf("line %d: descendants schema selector: %w", lineToken.lineNumber, err)
-					}
-					querySchema = &typeExpr
-				default:
-					typeExpr, err := parser.parseTypeExpressionSourceSpan(call.Arguments[1].ExprSpan())
-					if err != nil {
-						return ModuleAST{}, fmt.Errorf("line %d: %w", lineToken.lineNumber, err)
-					}
-					queryType = &typeExpr
-				}
-			} else {
-				expression, expressionErr := parser.parseExpressionSourceSpan(targetSpan)
-				err = expressionErr
-				if err != nil {
-					return ModuleAST{}, fmt.Errorf("line %d: %w", lineToken.lineNumber, err)
-				}
-				if reference, isReference := expression.(*ReferenceExpr); isReference && reference.Name == "output" {
-					output = true
-				} else {
-					target = expression
-				}
-			}
-			ruleExpr, err := parser.parseExpressionSourceSpan(ruleSpan)
+			validation, err := parser.validation(lineToken, lineTokens)
 			if err != nil {
 				return ModuleAST{}, fmt.Errorf("line %d: %w", lineToken.lineNumber, err)
 			}
+			module.Nodes = append(module.Nodes, validation)
 			phase = 3
-			ruleName := ""
-			ruleNameToken := lineTokens[usingIndex+1].lexeme
-			if ruleSpan.Start == lineTokens[usingIndex+1].span.Start && ruleSpan.End == lineTokens[usingIndex+1].span.End && ruleNameToken.kind == sourceLexemeIdentifier {
-				candidate := parser.sourceTokenLexemeText(lineTokens[usingIndex+1])
-				if identifier(candidate) {
-					ruleName = candidate
-				}
-			}
-			endSpan := parser.expressionTreeSpan(ruleExpr)
-			endSpan = mergeSourceSpans(endSpan, querySpan)
-			if target != nil {
-				endSpan = mergeSourceSpans(endSpan, parser.expressionTreeSpan(target))
-			}
-			module.Nodes = append(module.Nodes, &ValidateStatement{
-				NodeMetadata: NodeMetadata{Line: lineToken.lineNumber, Span: parser.statementSpan(lineToken, endSpan)},
-				Expression:   target, RuleExpr: ruleExpr, RuleName: ruleName, Each: each, Output: output,
-				QueryType: queryType, QuerySchema: querySchema, QueryWhere: queryWhere, QueryMinMatches: queryMinMatches, QueryMinMatchesSet: queryMinMatchesSet,
-			})
 
 			continue
 		}
@@ -394,7 +256,7 @@ func parseASTWithLexedTokens(source string, tokens []sourceToken) (module Module
 		return ModuleAST{}, fmt.Errorf("line %d: expected let or emit", lineToken.lineNumber)
 	}
 
-	return module, nil
+	return module, validateSpecialForms(module)
 }
 
 func (p *Parser) parseTopLevelDeclaration(lineToken sourceToken, header topLevelHeader, keyword string, lineTokens []sourceToken, module *ModuleAST, phase *int, parametersStarted, definitionsStarted *bool) (bool, error) {
@@ -474,9 +336,6 @@ func (p *Parser) parseTopLevelDeclaration(lineToken sourceToken, header topLevel
 		name, definition, err := p.functionDefinition(lineToken, header)
 		if err != nil {
 			return true, err
-		}
-		if header.exported && definition.ReturnType == nil {
-			return true, fmt.Errorf("line %d: exported functions require an explicit return type", lineToken.lineNumber)
 		}
 		module.Nodes = append(module.Nodes, &FunctionDeclaration{
 			NodeMetadata: NodeMetadata{Line: lineToken.lineNumber, Span: p.statementSpan(lineToken, definition.BodySpan())},
@@ -629,6 +488,21 @@ findTypeDefinitionEqual:
 		return nil, fmt.Errorf("line %d: expected type name = type expression", lineToken.lineNumber)
 	}
 	definitionSpan := p.trimSourceSpan(SourceSpan{Start: equalToken.span.End, End: lineToken.span.End})
+	var constraint string
+	var constraintSpan SourceSpan
+	if i := p.headerWord(typeTokens[equalIndex+1:], "using"); i >= 0 {
+		at := i + equalIndex + 1
+		definitionSpan.End = typeTokens[at].span.Start
+		definitionSpan = p.trimSourceSpan(definitionSpan)
+		if i == 0 || at+1 >= len(typeTokens) {
+			return nil, syntaxDiagnostic(errors.New("expected type Name = BaseType using ruleName"), typeTokens[at].span)
+		}
+		constraintSpan = tokenRange(typeTokens[at+1:])
+		constraint = p.source[constraintSpan.Start:constraintSpan.End]
+		if !qualifiedIdentifier(constraint) {
+			return nil, syntaxDiagnostic(errors.New("expected a rule name after using"), constraintSpan)
+		}
+	}
 	var err error
 	var typeSpec TypeExpr
 	if definitionSpan.Start == definitionSpan.End {
@@ -651,7 +525,7 @@ findTypeDefinitionEqual:
 	}
 	declaration := &TypeDeclaration{
 		NodeMetadata: NodeMetadata{Line: lineToken.lineNumber, Span: p.statementSpan(lineToken, endSpan)},
-		Name:         name, Exported: header.exported, TypeSpec: &typeSpec,
+		Name:         name, Exported: header.exported, TypeSpec: &typeSpec, Constraint: constraint, ConstraintSpan: constraintSpan,
 		NameSpan: nameToken.span,
 	}
 
@@ -731,15 +605,6 @@ func (p *Parser) parameterDeclaration(lineToken sourceToken, lineTokens []source
 	}
 
 	return declaration, nil
-}
-
-func callCalleeReference(call *CallExpr) (*ReferenceExpr, bool) {
-	if call == nil {
-		return nil, false
-	}
-	reference, ok := call.Callee.(*ReferenceExpr)
-
-	return reference, ok
 }
 
 func (p *Parser) nextTopLevelStatement() (sourceToken, bool, error) {
@@ -903,35 +768,6 @@ func (p *Parser) peekParserToken() (sourceToken, bool, error) {
 	return sourceToken{}, false, nil
 }
 
-func (p *Parser) peekParserTokenAfterDedent() (sourceToken, bool, error) {
-	tokenIndex := p.tokenIndex
-	for tokenIndex < len(p.tokens) {
-		token := p.tokens[tokenIndex]
-		switch token.kind {
-		case sourceTokenNewline:
-			if token.lineNumber == 0 || token.lineNumber <= p.lastLineCursorLineNumber {
-				tokenIndex++
-
-				continue
-			}
-
-			line, ok := sourceTokenNewlineView(token)
-			if !ok {
-				return sourceToken{}, false, fmt.Errorf("line %d: invalid newline token", token.lineNumber)
-			}
-			p.diagnosticSpan = line.span
-
-			return line, true, nil
-		case sourceTokenDedent, sourceTokenTrivia, sourceTokenLexeme:
-			tokenIndex++
-		default:
-			return sourceToken{}, false, nil
-		}
-	}
-
-	return sourceToken{}, false, nil
-}
-
 func sourceTokenNewlineView(boundary sourceToken) (sourceToken, bool) {
 	if boundary.kind != sourceTokenNewline || boundary.lineNumber == 0 || boundary.lineSpan.End < boundary.lineSpan.Start {
 		return sourceToken{}, false
@@ -980,7 +816,7 @@ func (p *Parser) nextBlockEntry(indent int, allowIndent bool) (sourceToken, bool
 				if !ok {
 					return sourceToken{}, false, false, nil
 				}
-				if lineToken.indent == indent && (p.stopElseIndent != indent || !p.isExactElseHeader(lineToken)) {
+				if lineToken.indent == indent {
 					p.tokenIndex = tokenIndex + 1
 					p.advanceLineCursor(lineToken)
 				}
@@ -1220,61 +1056,49 @@ func (p *Parser) functionDefinition(lineToken sourceToken, declaration topLevelH
 	}
 	nameToken, openToken := lexemes[0], lexemes[1]
 	name := p.sourceTokenLexemeText(nameToken)
-	parenDepth, bracketDepth, braceDepth, angleDepth := 0, 0, 0, 0
-	equalIndex, colonIndex, closeIndex := -1, -1, -1
-	for index := 1; index < len(lexemes); index++ {
-		token := lexemes[index]
-		if token.lexeme.kind != sourceLexemeSymbol {
-			continue
-		}
-		switch p.sourceTokenLexemeText(token) {
-		case "=":
-			if parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 && angleDepth == 0 {
-				equalIndex = index
-				index = len(lexemes)
-			}
+	depth, closeIndex := 0, -1
+	for i := 1; i < len(lexemes); i++ {
+		switch p.sourceTokenLexemeText(lexemes[i]) {
 		case "(":
-			parenDepth++
+			depth++
 		case ")":
-			parenDepth--
-			if parenDepth == 0 && closeIndex < 0 {
-				closeIndex = index
-			}
-		case ":":
-			if closeIndex >= 0 && parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 && angleDepth == 0 && colonIndex < 0 {
-				colonIndex = index
-			}
-		case "[":
-			bracketDepth++
-		case "]":
-			bracketDepth--
-		case "{":
-			braceDepth++
-		case "}":
-			braceDepth--
-		case "<":
-			if parenDepth == 0 {
-				angleDepth++
-			}
-		case ">":
-			if parenDepth == 0 && angleDepth > 0 {
-				angleDepth--
-			}
+			depth--
 		}
-	}
-	blockBody := equalIndex < 0 && colonIndex >= 0
-	separatorIndex := equalIndex
-	if blockBody {
-		separatorIndex = colonIndex
-	}
-	if separatorIndex < 0 {
-		return "", nil, fmt.Errorf("line %d: expected fn name(parameters) -> ReturnType = expression or block", lineToken.lineNumber)
+		if depth == 0 {
+			closeIndex = i
+			break
+		}
 	}
 	if closeIndex < 0 {
-		return "", nil, fmt.Errorf("line %d: unterminated function parameters", lineToken.lineNumber)
+		return "", nil, syntaxDiagnostic(errors.New("unterminated function parameters"), openToken.span)
 	}
-	if !identifier(name) {
-		return "", nil, fmt.Errorf("line %d: invalid function name %q", lineToken.lineNumber, name)
+	if name == "replace" {
+		return "", nil, syntaxDiagnostic(errors.New("replace is reserved for with: entries"), nameToken.span)
+	}
+	headerErr := func(i int) error {
+		return syntaxDiagnostic(errors.New("expected fn name(parameters) -> ReturnType: followed by an indented body"), lexemes[min(i, len(lexemes)-1)].span)
+	}
+	if closeIndex+1 >= len(lexemes) || p.sourceTokenLexemeText(lexemes[closeIndex+1]) != "->" {
+		return "", nil, headerErr(closeIndex + 1)
+	}
+	end := len(lexemes) - 1
+	braces := 0
+	for i := closeIndex + 2; i <= end; i++ {
+		switch p.sourceTokenLexemeText(lexemes[i]) {
+		case "{":
+			braces++
+		case "}":
+			braces--
+		case "=":
+			return "", nil, headerErr(i)
+		case ":":
+			if braces == 0 && i != end {
+				return "", nil, headerErr(i + 1)
+			}
+		}
+	}
+	if end <= closeIndex+2 || p.sourceTokenLexemeText(lexemes[end]) != ":" {
+		return "", nil, headerErr(end)
 	}
 	closeToken := lexemes[closeIndex]
 	parametersSpan := p.trimSourceSpan(SourceSpan{Start: openToken.span.End, End: closeToken.span.Start})
@@ -1282,20 +1106,13 @@ func (p *Parser) functionDefinition(lineToken sourceToken, declaration topLevelH
 	if rangesErr != nil {
 		return "", nil, fmt.Errorf("line %d: %w", lineToken.lineNumber, rangesErr)
 	}
-	var returnSpan SourceSpan
-	arrowIndex := closeIndex + 1
-	if arrowIndex < separatorIndex && p.sourceTokenLexemeText(lexemes[arrowIndex]) == "->" {
-		returnSpan = p.trimSourceSpan(SourceSpan{Start: lexemes[arrowIndex].span.End, End: lexemes[separatorIndex].span.Start})
+	returnSpan := tokenRange(lexemes[closeIndex+2 : end])
+	parsedReturn, err := p.parseTypeExpressionSourceSpan(returnSpan)
+	if err != nil {
+		return "", nil, syntaxDiagnostic(err, returnSpan)
 	}
-	var returnType *TypeExpr
-	if returnSpan.Start != returnSpan.End {
-		parsed, err := p.parseTypeExpressionSourceSpan(returnSpan)
-		if err != nil {
-			return "", nil, fmt.Errorf("line %d: %w", lineToken.lineNumber, err)
-		}
-		returnType = &parsed
-	}
-	definition := &FunctionDefinition{ReturnType: returnType}
+	definition := &FunctionDefinition{ReturnType: &parsedReturn}
+	optional := false
 	seen := make(map[string]bool)
 	for _, parameterSpan := range parameterSpans {
 		defaultSpan := SourceSpan{}
@@ -1359,78 +1176,35 @@ func (p *Parser) functionDefinition(lineToken sourceToken, declaration topLevelH
 		} else if hasDefault {
 			return "", nil, fmt.Errorf("line %d: parameter %q default cannot be empty", lineToken.lineNumber, parameterName)
 		}
+		if optional && !hasDefault {
+			return "", nil, syntaxDiagnostic(errors.New("required parameters must precede parameters with defaults"), nameSpan)
+		}
+		optional = hasDefault
 		definition.Parameters = append(definition.Parameters, RuleParameter{Name: parameterName, Type: parameterType, Span: nameSpan, Default: defaultExpr})
 	}
-	if blockBody {
-		firstToken, hasBody, bodyErr := p.peekParserToken()
-		if bodyErr != nil {
-			return "", nil, bodyErr
-		}
-		if !hasBody || firstToken.indent == 0 {
-			return "", nil, fmt.Errorf("line %d: expected an indented function body", lineToken.lineNumber)
-		}
-		locals, expression, blockErr := p.functionBlock(lineToken, firstToken.indent)
-		if blockErr != nil {
-			return "", nil, blockErr
-		}
-		definition.Locals = locals
-		definition.Expression = expression
-		seenNames := make(map[string]bool, len(definition.Parameters)+len(locals))
-		for _, parameter := range definition.Parameters {
-			seenNames[parameter.Name] = true
-		}
-		for _, local := range locals {
-			if seenNames[local.Name] {
-				return "", nil, fmt.Errorf("line %d: duplicate function local %q", local.Line, local.Name)
-			}
-			seenNames[local.Name] = true
-		}
-
-		return name, definition, nil
+	firstToken, hasBody, bodyErr := p.peekParserToken()
+	if bodyErr != nil {
+		return "", nil, bodyErr
 	}
-	bodySpan := p.trimSourceSpan(SourceSpan{Start: lexemes[equalIndex].span.End, End: lineToken.span.End})
-	var parsedBody parsedValue
-	var err error
-	if bodySpan.Start == bodySpan.End {
-		bodyToken, hasBody, lineErr := p.peekParserToken()
-		if lineErr != nil {
-			return "", nil, lineErr
-		}
-		if !hasBody || bodyToken.indent == 0 {
-			return "", nil, fmt.Errorf("line %d: expected an indented function body", lineToken.lineNumber)
-		}
-		bodySource, sourceErr := p.expressionSourceForSpan(bodyToken.span)
-		if sourceErr != nil {
-			return "", nil, sourceErr
-		}
-		_, _, _, _, hasWithHeader := expressionSourceRangeBeforeHeader(bodySource, "with")
-		_, _, _, _, hasWithoutHeader := expressionSourceRangeBeforeHeader(bodySource, "without")
-		if hasWithHeader || hasWithoutHeader {
-			if err := p.consumeLine(bodyToken); err != nil {
-				return "", nil, err
-			}
-			var continued continuedSource
-			continued, err = p.continuedExpressionSourceSpan(bodyToken, bodyToken.span, 0)
-			if err == nil {
-				parsedBody, err = p.valueExpressionWithContinued(continued, 0, bodyToken.lineNumber)
-			}
-		} else {
-			parsedBody, err = p.indentedValueWithExpression(lineToken.lineNumber)
-		}
-	} else {
-		continued, continueErr := p.continuedExpressionSourceSpan(lineToken, bodySpan, 0)
-		err = continueErr
-		if err == nil {
-			parsedBody, err = p.valueExpressionWithContinued(continued, 0, lineToken.lineNumber)
-		}
+	if !hasBody || firstToken.indent == 0 {
+		return "", nil, fmt.Errorf("line %d: expected an indented function body", lineToken.lineNumber)
 	}
-	if err != nil {
-		return "", nil, fmt.Errorf("line %d: %w", lineToken.lineNumber, err)
+	locals, expression, blockErr := p.functionBlock(lineToken, firstToken.indent)
+	if blockErr != nil {
+		return "", nil, blockErr
 	}
-	if parsedBody.Expression == nil {
-		return "", nil, fmt.Errorf("line %d: function body has no expression", lineToken.lineNumber)
+	definition.Locals = locals
+	definition.Expression = expression
+	seenNames := make(map[string]bool, len(definition.Parameters)+len(locals))
+	for _, parameter := range definition.Parameters {
+		seenNames[parameter.Name] = true
 	}
-	definition.Expression = parsedBody.Expression
+	for _, local := range locals {
+		if seenNames[local.Name] {
+			return "", nil, fmt.Errorf("line %d: duplicate function local %q", local.Line, local.Name)
+		}
+		seenNames[local.Name] = true
+	}
 
 	return name, definition, nil
 }
@@ -1453,25 +1227,14 @@ func (p *Parser) functionBlock(header sourceToken, indent int) ([]LetDeclaration
 			return nil, nil, fmt.Errorf("line %d: invalid function body indentation", line.lineNumber)
 		}
 		if !p.sourceLineStartsWithKeyword(line, "let") {
-			if err := p.consumeLine(line); err != nil {
-				return nil, nil, err
-			}
-			continued, err := p.continuedExpressionSourceSpan(line, line.span, indent)
+			result, err := p.valueAtIndent(line)
 			if err != nil {
 				return nil, nil, err
-			}
-			parsed, err := p.valueExpressionWithContinued(continued, indent, line.lineNumber)
-			if err != nil {
-				return nil, nil, fmt.Errorf("line %d: %w", line.lineNumber, err)
-			}
-			if parsed.Expression == nil {
-				return nil, nil, fmt.Errorf("line %d: function body has no expression", line.lineNumber)
 			}
 			if err := p.endIndentedBlock(blockStart); err != nil {
-				return nil, nil, err
+				return nil, nil, fmt.Errorf("line %d: function must end with exactly one value: %w", line.lineNumber, err)
 			}
-
-			return locals, parsed.Expression, nil
+			return locals, result.Expression, nil
 		}
 		local, err := p.functionLocalBinding(line, indent)
 		if err != nil {
@@ -1804,10 +1567,23 @@ findClose:
 			return "", nil, fmt.Errorf("line %d: invalid indentation in rule body", currentToken.lineNumber)
 		}
 		lineTokens := p.sourceTokenLexemesInSpan(currentToken.span)
-		if !p.sourceLineStartsWithKeyword(currentToken, "require") || len(lineTokens) < 2 || p.source[lineTokens[0].span.End] != ' ' {
+		if len(lineTokens) == 0 || p.sourceTokenLexemeText(lineTokens[0]) != "require" {
 			return "", nil, fmt.Errorf("line %d: rule bodies only accept require expressions", currentToken.lineNumber)
 		}
 		requirementSpan := p.trimSourceSpan(SourceSpan{Start: lineTokens[0].span.End, End: currentToken.span.End})
+		if err := p.consumeLine(currentToken); err != nil {
+			return "", nil, err
+		}
+		// Resolve the full call first: a trailing message belongs to the closing
+		// line, which may be several lines after the require keyword.
+		continued, err := p.continuedExpressionSourceSpan(currentToken, requirementSpan, requireIndent)
+		if err != nil {
+			return "", nil, fmt.Errorf("line %d: %w", currentToken.lineNumber, err)
+		}
+		if continued.sourceRange.End != requirementSpan.End {
+			requirementSpan = continued.sourceRange
+			lineTokens = p.sourceTokenLexemesInSpan(SourceSpan{Start: currentToken.span.Start, End: requirementSpan.End})
+		}
 		message := ""
 		if len(lineTokens) >= 3 {
 			messageKeyword := lineTokens[len(lineTokens)-2]
@@ -1830,15 +1606,24 @@ findClose:
 			}
 		}
 		if requirementSpan.Start == requirementSpan.End {
-			return "", nil, fmt.Errorf("line %d: rule bodies only accept require expressions", currentToken.lineNumber)
+			body, ok, err := p.peekParserToken()
+			if err != nil {
+				return "", nil, err
+			}
+			if !ok || body.indent <= requireIndent || !p.sourceLineStartsWithKeyword(body, "if") && !p.sourceLineStartsWithKeyword(body, "match") {
+				return "", nil, fmt.Errorf("line %d: expected an indented condition after require", currentToken.lineNumber)
+			}
+			value, err := p.indentedValueWithExpression(currentToken.lineNumber)
+			if err != nil {
+				return "", nil, err
+			}
+			span := p.expressionTreeSpan(value.Expression)
+			definition.Requirements = append(definition.Requirements, RuleRequirement{HeaderSpan: currentToken.span, Expression: value.Expression, Source: p.source[span.Start:span.End], Message: message, Line: currentToken.lineNumber, Span: span})
+			continue
 		}
-		if err := p.consumeLine(currentToken); err != nil {
-			return "", nil, err
-		}
-		continued, continueErr := p.continuedExpressionSourceSpan(currentToken, requirementSpan, requireIndent)
-		err = continueErr
-		if err != nil {
-			return "", nil, fmt.Errorf("line %d: %w", currentToken.lineNumber, err)
+		if requirementSpan.End < continued.sourceRange.End {
+			continued.sourceRange = requirementSpan
+			continued.lexemes = continued.lexemes[:len(continued.lexemes)-2]
 		}
 		requirementText := p.source[requirementSpan.Start:requirementSpan.End]
 		expression, err := p.parseContinuedExpression(continued)
@@ -1846,7 +1631,7 @@ findClose:
 			return "", nil, fmt.Errorf("line %d: %w", currentToken.lineNumber, err)
 		}
 		span := expression.ExprSpan()
-		definition.Requirements = append(definition.Requirements, RuleRequirement{Expression: expression, Source: requirementText, Message: message, Line: currentToken.lineNumber, Span: span})
+		definition.Requirements = append(definition.Requirements, RuleRequirement{HeaderSpan: currentToken.span, Expression: expression, Source: requirementText, Message: message, Line: currentToken.lineNumber, Span: span})
 	}
 	if len(definition.Requirements) == 0 {
 		return "", nil, fmt.Errorf("line %d: a rule requires at least one require statement", lineToken.lineNumber)
@@ -1950,19 +1735,6 @@ func (p *Parser) sourceTokenLexemeText(token sourceToken) string {
 	}
 
 	return p.source[token.span.Start:token.span.End]
-}
-
-func (p *Parser) isExactElseHeader(lineToken sourceToken) bool {
-	lexemes, lineEnd, ok := p.sourceLineLexemes(lineToken)
-	if !ok || len(lexemes) != 2 {
-		return false
-	}
-	keyword, colon := lexemes[0], lexemes[1]
-	if keyword.lexeme.kind != sourceLexemeIdentifier || colon.lexeme.kind != sourceLexemeSymbol {
-		return false
-	}
-
-	return keyword.span.Start == lineToken.span.Start && keyword.span.End == colon.span.Start && colon.span.End == lineEnd && p.sourceTokenLexemeText(keyword) == "else" && p.sourceTokenLexemeText(colon) == ":"
 }
 
 func expressionSourceHeader(source expressionSource, keyword string) (int, int, bool) {
@@ -2075,6 +1847,9 @@ func (p *Parser) withWithoutExpressionSource(source expressionSource, keyword st
 			return parsedValue{}, true, fmt.Errorf("line %d: with: requires a map value", line)
 		}
 		patchExpression.Span = patchSpan
+		if err := markReplacements(patchExpression); err != nil {
+			return parsedValue{}, true, err
+		}
 		expression := &OverlayExpr{ExprBase: ExprBase{Span: source.PhysicalSpan(start, end)}, Base: base, Patch: patch.Expression}
 
 		return parsedValue{Expression: expression}, true, nil
@@ -2094,17 +1869,19 @@ func (p *Parser) withWithoutExpressionSource(source expressionSource, keyword st
 	if !isList || len(pathList.Items) == 0 {
 		return parsedValue{}, true, fmt.Errorf("line %d: without: requires a non-empty list of field paths", line)
 	}
-	pathNames := make([]string, 0, len(pathList.Items))
+	pathNames := make([][]string, 0, len(pathList.Items))
+	var keySpans [][]SourceSpan
 	pathSpans := make([]SourceSpan, 0, len(pathList.Items))
 	for _, path := range pathList.Items {
 		fieldPath, isPath := path.(*PathExpr)
 		if !isPath {
 			return parsedValue{}, true, fmt.Errorf("line %d: without: entries must be field paths", line)
 		}
-		pathNames = append(pathNames, fieldPath.Path)
+		pathNames = append(pathNames, fieldPath.Keys)
+		keySpans = append(keySpans, fieldPath.KeySpans)
 		pathSpans = append(pathSpans, fieldPath.ExprSpan())
 	}
-	expression := &RemovalExpr{ExprBase: ExprBase{Span: source.PhysicalSpan(start, end)}, Base: base, Paths: pathNames, PathSpans: pathSpans}
+	expression := &RemovalExpr{ExprBase: ExprBase{Span: source.PhysicalSpan(start, end)}, Base: base, Paths: pathNames, PathSpans: pathSpans, KeySpans: keySpans}
 
 	return parsedValue{Expression: expression}, true, nil
 }
@@ -2126,7 +1903,7 @@ func (p *Parser) continuedExpressionFromSource(lineNumber int, firstSpan, scanne
 		}
 		part := partBoundary.line
 		partIndent := part.indent
-		if partIndent < parentIndent || partIndent == parentIndent && !p.onlyClosingDelimiters(part) {
+		if partIndent < parentIndent || partIndent == parentIndent && !p.startsWithClosingDelimiter(part) {
 			return continuedSource{}, fmt.Errorf("line %d: unterminated function call", lineNumber)
 		}
 		if err := p.consumeContinuationLine(partBoundary); err != nil {
@@ -2254,26 +2031,19 @@ func sourceLiteralLexemeClosed(text string) bool {
 	return escapes%2 == 0
 }
 
-func (p *Parser) onlyClosingDelimiters(lineToken sourceToken) bool {
-	if lineToken.span.Start < 0 || lineToken.span.End <= lineToken.span.Start || lineToken.span.End > len(p.source) {
+// A multiline expression may end at its parent indentation. Postfix
+// selectors, binary operators, and rule messages may follow the delimiter.
+func (p *Parser) startsWithClosingDelimiter(lineToken sourceToken) bool {
+	cursor := p.sourceSpanLexemeCursor(lineToken.span)
+	token, ok := cursor.next()
+	if !ok || token.lexeme.kind != sourceLexemeSymbol {
 		return false
 	}
-	cursor := p.sourceSpanLexemeCursor(lineToken.span)
-	position := lineToken.span.Start
-	for {
-		token, ok := cursor.next()
-		if !ok {
-			return true
-		}
-		if token.span.Start < position || token.span.End <= token.span.Start || token.span.End > lineToken.span.End || token.lexeme.kind != sourceLexemeSymbol {
-			return false
-		}
-		switch p.sourceTokenLexemeText(token) {
-		case ")", "]", "}":
-		default:
-			return false
-		}
-		position = token.span.End
+	switch p.sourceTokenLexemeText(token) {
+	case ")", "]", "}":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -2301,37 +2071,6 @@ func (scanner *continuedExpressionDepth) scanTokens(parser *Parser, bounds Sourc
 			}
 		}
 	}
-}
-
-func (p *Parser) branchValueWithExpression(indent, line int) (parsedValue, error) {
-	currentToken, ok, err := p.peekParserToken()
-	if err != nil {
-		return parsedValue{}, err
-	}
-	if !ok || currentToken.indent != indent {
-		return parsedValue{}, fmt.Errorf("line %d: expected branch value", line)
-	}
-	if _, isListItem := p.sourceListItemSourceSpan(currentToken); isListItem {
-		return p.blockWithExpression(indent)
-	}
-	if p.hasPairSourceSpan(currentToken.span) {
-		source, err := p.expressionSourceForSpan(currentToken.span)
-		if err != nil {
-			return parsedValue{}, err
-		}
-		if !expressionSourceHasHeaderSuffix(source, "with") && !expressionSourceHasHeaderSuffix(source, "without") {
-			return p.blockWithExpression(indent)
-		}
-	}
-	if err := p.consumeLine(currentToken); err != nil {
-		return parsedValue{}, err
-	}
-	continued, err := p.continuedExpressionSourceSpan(currentToken, currentToken.span, indent-1)
-	if err != nil {
-		return parsedValue{}, err
-	}
-
-	return p.valueExpressionWithContinued(continued, indent-1, currentToken.lineNumber)
 }
 
 func isSpace(char rune) bool {

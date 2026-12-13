@@ -11,7 +11,7 @@ import (
 func TestDeclarationHoverShowsFunctionParameterDefaults(t *testing.T) {
 	t.Parallel()
 
-	const source = "fn service(name: String = \"api\", retries: Int = 3) -> String = name\n"
+	const source = "fn service(name: String = \"api\", retries: Int = 3) -> String:\n  name\n"
 	index, err := AnalyzeSource(source)
 	if err != nil {
 		t.Fatalf("AnalyzeSource() error = %v", err)
@@ -49,7 +49,7 @@ func TestSnapshotDefinitionAndHoverUseCachedProjectState(t *testing.T) {
 func TestEarlierFunctionParameterResolvesInsideDefault(t *testing.T) {
 	t.Parallel()
 
-	const source = "fn configure(prefix: String, name: String = prefix) -> String = name\n"
+	const source = "fn configure(prefix: String, name: String = prefix) -> String:\n  name\n"
 	position := Position{Line: 0, Character: strings.LastIndex(source, "prefix")}
 	files := fstest.MapFS{mainMCLPath: {Data: []byte(source)}}
 	definition := DefinitionForProjectFS(NavigationParams{Entrypoint: mainMCLPath, Source: source, Line: position.Line, Character: position.Character}, files)

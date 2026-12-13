@@ -28,13 +28,22 @@ func inferStaticExprCall(expression Expr, bindings map[string]TypeAnalysis, type
 	}
 	if calleeKnown && len(calleeType.Options) > 0 {
 		var result ResolvedType
+		var slots []int
 		for index, option := range calleeType.Options {
 			option, known := resolveStaticAlias(option, types, make(map[string]bool), calleeAnalysis.typeContext)
 			if !known || option.Name != typeFunction || option.ReturnType == nil && calleeAnalysis.Facts.FunctionInference == nil {
 				return ResolvedType{}, false, nil
 			}
 			optionAnalysis := TypeAnalysis{Type: option, Facts: calleeAnalysis.Facts, typeContext: calleeAnalysis.typeContext}
-			inferred, known, err := inferStaticFunctionCall(optionAnalysis, call.Arguments, call.ArgumentNames, bindings, types)
+			indices, err := bindCall(option.Parameters, call)
+			if err != nil {
+				return ResolvedType{}, false, err
+			}
+			if index > 0 && !slices.Equal(slots, indices) {
+				return ResolvedType{}, false, sourceDiagnostic("", call.ExprSpan(), typeDiagnostic(fmt.Errorf("function union binds arguments to different parameter slots")))
+			}
+			slots = indices
+			inferred, known, err := inferStaticFunctionCall(optionAnalysis, orderArguments(call.Arguments, indices, len(option.Parameters)), bindings, types)
 			if err != nil || !known {
 				return ResolvedType{}, known, err
 			}
@@ -48,26 +57,33 @@ func inferStaticExprCall(expression Expr, bindings map[string]TypeAnalysis, type
 		return result, true, nil
 	}
 	if calleeKnown && calleeType.Name == typeFunction && (calleeType.ReturnType != nil || calleeAnalysis.Facts.FunctionInference != nil) {
-		return inferStaticFunctionCall(calleeAnalysis, call.Arguments, call.ArgumentNames, bindings, types)
+		indices, err := bindCall(calleeType.Parameters, call)
+		if err != nil {
+			return ResolvedType{}, false, err
+		}
+		return inferStaticFunctionCall(calleeAnalysis, orderArguments(call.Arguments, indices, len(calleeType.Parameters)), bindings, types)
 	}
-	if func() bool {
-		_, ok := call.Callee.(*ReferenceExpr)
-
-		return !ok
-	}() {
-		return ResolvedType{}, false, nil
-	}
-	function, ok := staticFunctionName(call.Callee.(*ReferenceExpr).Name, bindings, types)
+	reference, ok := call.Callee.(*ReferenceExpr)
 	if !ok {
 		return ResolvedType{}, false, nil
 	}
-	arguments, ok := staticExprCallArguments(function, call.Arguments, call.ArgumentNames)
+	function, ok := staticFunctionName(reference.Name, bindings, types)
 	if !ok {
+		if _, bound := bindings[referenceRoot(reference.Name)]; !bound {
+			for _, item := range builtinRegistry {
+				if item.module != "" && (item.name == reference.Name || item.exportName == reference.Name || strings.TrimPrefix(item.module, "std:")+"."+item.exportName == reference.Name) {
+					return ResolvedType{}, false, sourceDiagnostic("", reference.Span, typeDiagnostic(fmt.Errorf("undefined function %q; import %q and call %s.%s", reference.Name, item.module, strings.TrimPrefix(item.module, "std:"), item.exportName)))
+				}
+			}
+		}
 		return ResolvedType{}, false, nil
 	}
 	item, builtinExists := builtinByName(function)
-	if builtinExists && len(arguments) != len(item.parameters) {
-		return ResolvedType{}, false, fmt.Errorf("%s expects %d arguments", function, len(item.parameters))
+	arguments := call.Arguments
+	if builtinExists {
+		if _, err := bindCall(builtinParameters(item), call); err != nil {
+			return ResolvedType{}, false, err
+		}
 	}
 	argumentTypes := make([]ResolvedType, len(arguments))
 	argumentAnalyses := make([]TypeAnalysis, len(arguments))
@@ -106,12 +122,8 @@ func inferStaticExprCall(expression Expr, bindings map[string]TypeAnalysis, type
 	return ResolvedType{}, false, nil
 }
 
-func inferStaticFunctionCall(calleeAnalysis TypeAnalysis, callArguments []Expr, argumentNames []string, bindings map[string]TypeAnalysis, types map[string]ResolvedType) (ResolvedType, bool, error) {
+func inferStaticFunctionCall(calleeAnalysis TypeAnalysis, arguments []Expr, bindings map[string]TypeAnalysis, types map[string]ResolvedType) (ResolvedType, bool, error) {
 	calleeType := calleeAnalysis.Type
-	arguments, ok := staticExprFunctionCallArguments(calleeType.Parameters, callArguments, argumentNames)
-	if !ok {
-		return ResolvedType{}, false, fmt.Errorf("function call has %d arguments and %d names, but signature expects %d arguments", len(callArguments), len(argumentNames), len(calleeType.Parameters))
-	}
 	argumentTypes := make([]ResolvedType, len(arguments))
 	argumentKnown := make([]bool, len(arguments))
 	for index, argument := range arguments {
@@ -239,41 +251,6 @@ func inferStaticLifecycleWithIdentity(_ []Expr, argumentTypes []ResolvedType, kn
 	}
 	if known[1] && argumentTypes[1].Name != typeString {
 		return ResolvedType{}, false, errors.New("lifecycle.withIdentity identity must be a String")
-	}
-
-	return argumentTypes[0], true, nil
-}
-
-func inferStaticLifecycleAttachBuiltin(_ []Expr, argumentTypes []ResolvedType, known []bool, types map[string]ResolvedType) (ResolvedType, bool, error) {
-	if len(argumentTypes) != 5 || len(known) != 5 || !known[0] {
-		return ResolvedType{}, false, nil
-	}
-	mapType := ResolvedType{Name: typeMap}
-	matches, compatible := staticTypeAssignable(argumentTypes[0], mapType, types)
-	if compatible && !matches {
-		return ResolvedType{}, false, errors.New("lifecycle.attach value must be a Map")
-	}
-	if known[1] {
-		stringType := ResolvedType{Name: typeString}
-		eventsType := ResolvedType{Name: typeList, Element: &stringType}
-		matches, compatible := staticTypeAssignable(argumentTypes[1], eventsType, types)
-		if compatible && !matches {
-			return ResolvedType{}, false, errors.New("lifecycle.attach events must be a List of Strings")
-		}
-	}
-	if known[2] && argumentTypes[2].Name != typeInt {
-		return ResolvedType{}, false, errors.New("lifecycle.attach priority must be an Integer")
-	}
-	if known[3] && argumentTypes[3].Name != typeBool {
-		return ResolvedType{}, false, errors.New("lifecycle.attach wait must be a Bool")
-	}
-	if known[4] {
-		stringType := ResolvedType{Name: typeString}
-		cleanupType := ResolvedType{Name: typeList, Element: &stringType}
-		matches, compatible := staticTypeAssignable(argumentTypes[4], cleanupType, types)
-		if compatible && !matches {
-			return ResolvedType{}, false, errors.New("lifecycle.attach cleanup must be a List of Strings")
-		}
 	}
 
 	return argumentTypes[0], true, nil
@@ -488,34 +465,17 @@ func inferStaticLenBuiltin(_ []Expr, argumentTypes []ResolvedType, known []bool,
 	return ResolvedType{Name: typeInt}, true, nil
 }
 
-func inferStaticReplaceBuiltin(_ []Expr, argumentTypes []ResolvedType, known []bool, _ map[string]ResolvedType) (ResolvedType, bool, error) {
-	if len(argumentTypes) != 1 || len(known) != 1 || !known[0] {
-		return ResolvedType{}, false, nil
+func inferStaticContainsBuiltin(_ []Expr, args []ResolvedType, known []bool, types map[string]ResolvedType) (ResolvedType, bool, error) {
+	if len(args) != 2 {
+		return ResolvedType{}, false, errors.New("string.contains expects two Strings")
 	}
-
-	return argumentTypes[0], true, nil
-}
-
-func inferStaticContainsBuiltin(_ []Expr, argumentTypes []ResolvedType, known []bool, types map[string]ResolvedType) (ResolvedType, bool, error) {
-	if len(argumentTypes) != 2 || len(known) != 2 || !known[0] {
-		return ResolvedType{}, false, nil
-	}
-	validContainer, includesString := staticContainsContainer(argumentTypes[0], types)
-	if !validContainer {
-		return ResolvedType{}, false, fmt.Errorf("contains does not accept %s", staticTypeName(argumentTypes[0]))
-	}
-	if includesString && known[1] && argumentTypes[1].Name != typeString && argumentTypes[1].Name != typeAny {
-		return ResolvedType{}, false, errors.New("contains expects a String search value")
-	}
-	if known[1] {
-		for _, elementType := range staticContainsListElements(argumentTypes[0], types) {
-			matches, compatible := staticTypeAssignable(argumentTypes[1], elementType, types)
-			if compatible && !matches {
-				return ResolvedType{}, false, fmt.Errorf("contains search value expects %s, got %s", staticTypeName(elementType), staticTypeName(argumentTypes[1]))
+	for i, arg := range args {
+		if known[i] {
+			if matches, ok := staticTypeAssignable(arg, ResolvedType{Name: typeString}, types); ok && !matches {
+				return ResolvedType{}, false, fmt.Errorf("string.contains argument %d expects String, got %s", i+1, staticTypeName(arg))
 			}
 		}
 	}
-
 	return ResolvedType{Name: typeBool}, true, nil
 }
 
@@ -557,32 +517,6 @@ func inferStaticStringJoinBuiltin(_ []Expr, argumentTypes []ResolvedType, known 
 	}
 
 	return ResolvedType{Name: typeString}, true, nil
-}
-
-func staticContainsListElements(typeExpr ResolvedType, types map[string]ResolvedType) []ResolvedType {
-	resolved, known := resolveStaticAlias(typeExpr, types, make(map[string]bool))
-	if !known {
-		return nil
-	}
-	if resolved.Name == typeNode && len(resolved.Arguments) == 1 {
-		return staticContainsListElements(resolved.Arguments[0], types)
-	}
-	if len(resolved.Options) > 0 {
-		var elements []ResolvedType
-		for _, option := range resolved.Options {
-			elements = append(elements, staticContainsListElements(option, types)...)
-		}
-
-		return elements
-	}
-	if resolved.Name != typeList {
-		return nil
-	}
-	if resolved.Element == nil {
-		return []ResolvedType{{Name: typeAny}}
-	}
-
-	return []ResolvedType{*resolved.Element}
 }
 
 func inferStaticHigherOrderBuiltin(item builtin, arguments []Expr, argumentTypes []ResolvedType, known []bool, bindings map[string]TypeAnalysis, types map[string]ResolvedType) (ResolvedType, bool, error) {
@@ -943,99 +877,6 @@ func inferStaticConditionalCallArgument(expression Expr, expected ResolvedType, 
 	}
 
 	return joinStaticTypes(thenType, elseType), true, nil
-}
-
-func staticExprFunctionCallArguments(parameters []FunctionTypeParameter, arguments []Expr, names []string) ([]Expr, bool) {
-	parameterIndices, ok := functionArgumentParameterIndices(parameters, len(arguments), names)
-	if !ok {
-		return nil, false
-	}
-	ordered := make([]Expr, len(parameters))
-	for argumentIndex, parameterIndex := range parameterIndices {
-		ordered[parameterIndex] = arguments[argumentIndex]
-	}
-
-	return ordered, true
-}
-
-// functionArgumentParameterIndices maps each supplied argument to its parameter
-// while validating positional and named argument assignment.
-func functionArgumentParameterIndices(parameters []FunctionTypeParameter, argumentCount int, names []string) ([]int, bool) {
-	if argumentCount > len(parameters) || len(names) != argumentCount {
-		return nil, false
-	}
-	indices := make([]int, argumentCount)
-	assigned := make([]bool, len(parameters))
-	position := 0
-	for index, name := range names {
-		if name == "" {
-			for position < len(assigned) && assigned[position] {
-				position++
-			}
-			if position >= len(parameters) {
-				return nil, false
-			}
-			indices[index], assigned[position] = position, true
-			position++
-
-			continue
-		}
-		parameter := -1
-		for candidate, item := range parameters {
-			if item.Name == name {
-				parameter = candidate
-
-				break
-			}
-		}
-		if parameter < 0 || assigned[parameter] {
-			return nil, false
-		}
-		indices[index], assigned[parameter] = parameter, true
-	}
-
-	for index, parameter := range parameters {
-		if !assigned[index] && !parameter.Optional {
-			return nil, false
-		}
-	}
-
-	return indices, true
-}
-
-func staticExprCallArguments(function string, arguments []Expr, names []string) ([]Expr, bool) {
-	item, exists := builtinByName(function)
-	if !exists || len(names) == 0 {
-		return arguments, true
-	}
-	parameters := item.parameters
-	if len(arguments) != len(names) {
-		return nil, false
-	}
-	ordered := make([]Expr, len(parameters))
-	assigned := make([]bool, len(parameters))
-	position := 0
-	for index, name := range names {
-		if name == "" {
-			for position < len(assigned) && assigned[position] {
-				position++
-			}
-			if position >= len(ordered) {
-				return nil, false
-			}
-			ordered[position], assigned[position] = arguments[index], true
-			position++
-
-			continue
-		}
-		parameter := slices.Index(parameters, name)
-		if parameter < 0 || assigned[parameter] {
-			return nil, false
-		}
-		ordered[parameter], assigned[parameter] = arguments[index], true
-	}
-
-	return ordered, !slices.Contains(assigned, false)
 }
 
 func staticExprStringConstant(expression Expr) (string, bool) {

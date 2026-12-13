@@ -317,7 +317,7 @@ func TestEvaluateProjectFileLoadsManifestFromRootRelativeFilesystem(t *testing.T
 	t.Parallel()
 	root := filepath.Join(string(filepath.Separator), "virtual-project")
 	files := fstest.MapFS{
-		projectFileEntrypoint:     &fstest.MapFile{Data: []byte("let resources = manifest.load(\"./fixtures/resources.yaml\")\nemit resources\n")},
+		projectFileEntrypoint:     &fstest.MapFile{Data: []byte("import \"std:manifest\" as manifest\nlet resources = manifest.load(\"./fixtures/resources.yaml\")\nemit resources\n")},
 		"fixtures/resources.yaml": &fstest.MapFile{Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: api\n")},
 	}
 
@@ -386,7 +386,7 @@ func TestEvaluateProjectFileMapsKustomizeOriginForRootRelativeFilesystem(t *test
 	t.Parallel()
 	root := filepath.Join(string(filepath.Separator), "virtual-project")
 	files := fstest.MapFS{
-		projectFileEntrypoint:           &fstest.MapFile{Data: []byte("let resources = kustomize.build(\"fixtures\", \"\", \"base\")\nemit resources\n")},
+		projectFileEntrypoint:           &fstest.MapFile{Data: []byte("import \"std:kustomize\" as kustomize\nlet resources = kustomize.build(\"fixtures\", \"\", \"base\")\nemit resources\n")},
 		"fixtures/base/Kustomization":   &fstest.MapFile{Data: []byte("apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - deployment.yaml\n")},
 		"fixtures/base/deployment.yaml": &fstest.MapFile{Data: []byte("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: sample\nspec:\n  selector:\n    matchLabels:\n      app: sample\n  template:\n    metadata:\n      labels:\n        app: sample\n    spec:\n      containers:\n        - name: sample\n          image: busybox\n")},
 	}
@@ -415,7 +415,7 @@ func TestEvaluateProjectFileRejectsManifestSymlinkAndPathEscape(t *testing.T) {
 		{
 			name: "symlink",
 			files: fstest.MapFS{
-				projectFileEntrypoint: &fstest.MapFile{Data: []byte("emit manifest.load(\"linked.yaml\")\n")},
+				projectFileEntrypoint: &fstest.MapFile{Data: []byte("import \"std:manifest\" as manifest\nemit manifest.load(\"linked.yaml\")\n")},
 				"linked.yaml":         &fstest.MapFile{Mode: fs.ModeSymlink, Data: []byte("outside.yaml")},
 				"outside.yaml":        &fstest.MapFile{Data: []byte("apiVersion: v1\nkind: ConfigMap\n")},
 			},
@@ -424,7 +424,7 @@ func TestEvaluateProjectFileRejectsManifestSymlinkAndPathEscape(t *testing.T) {
 		{
 			name: "path escape",
 			files: fstest.MapFS{
-				projectFileEntrypoint: &fstest.MapFile{Data: []byte("emit manifest.load(\"../../outside.yaml\")\n")},
+				projectFileEntrypoint: &fstest.MapFile{Data: []byte("import \"std:manifest\" as manifest\nemit manifest.load(\"../../outside.yaml\")\n")},
 			},
 		},
 	} {

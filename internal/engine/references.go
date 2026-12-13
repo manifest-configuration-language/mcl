@@ -49,7 +49,7 @@ func resolveRuntimeBundle(bundle *RuntimeBundle, state *EvaluationState) error {
 			states = make([]uint8, len(value.Map))
 			keyStates[value] = states
 		}
-		keys := make(map[string]bool, len(value.Map))
+		keys := make(map[string]int, len(value.Map))
 		for index := range value.Map {
 			entry := &value.Map[index]
 			if err := state.Budget.consumeStep(); err != nil {
@@ -81,16 +81,33 @@ func resolveRuntimeBundle(bundle *RuntimeBundle, state *EvaluationState) error {
 			if states[index] == 1 {
 				continue
 			}
-			if keys[entry.Key] {
-				return sourceDiagnostic(entry.KeySourcePath, entry.KeySpan, fmt.Errorf("duplicate key %q after dynamic key evaluation", entry.Key))
+			if previous, found := keys[entry.Key]; found {
+				first := value.Map[previous]
+				related := []SourceDiagnosticLocation{{Path: first.KeySourcePath, Span: first.KeySpan, Message: "First key here"}}
+				return sourceDiagnosticWithRelated(entry.KeySourcePath, entry.KeySpan, fmt.Errorf("duplicate key %q after dynamic key evaluation", entry.Key), related)
 			}
-			keys[entry.Key] = true
+			keys[entry.Key] = index
 		}
 
 		return nil
 	}
 	resolveOccurrence = func(value *RuntimeValue, occurrence *runtimeOrderNode) error {
 		if value == nil {
+			return nil
+		}
+		// A deferred function result must satisfy its declared type before any
+		// consumer observes it. Resolution can replace the entire value, so keep
+		// the boundary's provenance independent of the continuation's result.
+		if value.pendingBoundary {
+			value.pendingBoundary = false
+			boundary := *value
+			if err := resolveOccurrence(value, occurrence); err != nil {
+				return err
+			}
+			inheritRuntimeTypeProvenance(value, boundary, *value)
+			if err := validateRuntimeInheritedConstraints(*value); err != nil {
+				return fmt.Errorf("return value: %w", err)
+			}
 			return nil
 		}
 		if err := state.Budget.consumeStep(); err != nil {
@@ -157,7 +174,7 @@ func resolveRuntimeBundle(bundle *RuntimeBundle, state *EvaluationState) error {
 				}
 			} else if value.Deferred.Index != nil {
 				var err error
-				resolved, err = resolveTypedIndexContinuation(value.Deferred.Index, resolve)
+				resolved, err = resolveTypedIndexContinuation(value.Deferred.Index, state, resolve)
 				if err != nil {
 					return sourceDiagnostic(value.Value.SourcePath, value.Value.Span, err)
 				}
@@ -249,7 +266,7 @@ func resolveRuntimeBundle(bundle *RuntimeBundle, state *EvaluationState) error {
 		if err := resolve(&check.Value); err != nil {
 			return fmt.Errorf("%s: %w", check.Message, err)
 		}
-		if err := checkRuntimeType(check.Value, check.Annotation, check.Types, make(map[string]bool)); err != nil {
+		if err := checkRuntimeType(check.Value, check.Annotation, check.Types, make(map[string]bool), state.moduleAnalysis()); err != nil {
 			return fmt.Errorf("%s: %w", check.Message, err)
 		}
 	}
@@ -274,6 +291,9 @@ func resolveRuntimeBundle(bundle *RuntimeBundle, state *EvaluationState) error {
 	customSchemas, err := validateRuntimeBundleCustomResourcesWithCatalog(validationContext, bundle.Artifacts, catalog)
 	if err != nil {
 		return err
+	}
+	if state.Module != nil {
+		state.Module.CRDSchemas = customSchemas
 	}
 	for _, validation := range bundle.PendingValidations {
 		if validation.Output {
@@ -331,16 +351,21 @@ func resolveRuntimeBundle(bundle *RuntimeBundle, state *EvaluationState) error {
 					}
 					selected = predicate.Value.Bool
 				} else if validation.QueryType != nil {
-					if hasProvenance, matches := runtimeValueTypeProvenance(candidate, *validation.QueryType, validation.Types); hasProvenance {
-						selected = matches
-					} else {
-						selected = checkRuntimeType(candidate, *validation.QueryType, validation.Types, make(map[string]bool)) == nil
-					}
+					selected = matchesDeclaredType(candidate, *validation.QueryType, validation.Types) ||
+						checkRuntimeType(candidate, *validation.QueryType, validation.Types, make(map[string]bool), state.moduleAnalysis()) == nil
 				} else if validation.QuerySchema != nil {
-					if hasProvenance, matches := runtimeValueTypeProvenance(candidate, *validation.QuerySchema, validation.Types); hasProvenance {
-						selected = matches
-					} else {
-						selected = checkRuntimeType(candidate, *validation.QuerySchema, validation.Types, make(map[string]bool)) == nil
+					selected = false
+					provenance := runtimeSchemaProvenance(candidate)
+					if provenance == nil {
+						provenance = runtimeSchemaProvenance(runtimeNodeContents(candidate))
+					}
+					if provenance != nil {
+						if provenance.Unknown || provenance.Type == nil {
+							path, span := candidate.Source()
+							return sourceDiagnostic(path, span, fmt.Errorf("descendants: no schema for %s", provenance.ResourceType))
+						}
+						matches, known := staticTypeAssignable(*provenance.Type, *validation.QuerySchema, validation.Types)
+						selected = !known || matches
 					}
 				}
 				if !selected {
@@ -502,11 +527,16 @@ func resolveTypedConditionalContinuation(continuation *typedConditionalContinuat
 	if err := resolve(&condition); err != nil {
 		return RuntimeValue{}, err
 	}
-	if condition.Kind() != Bool {
-		return RuntimeValue{}, typeDiagnostic(fmt.Errorf("if condition must be Bool, got %s", kindName(condition.Kind())))
-	}
 	branch := continuation.ElseBranch
-	if condition.BoolValue() {
+	if node, ok := continuation.Match.nodePtr(); ok {
+		id, err := matchBranch(node, condition)
+		if err != nil {
+			return RuntimeValue{}, err
+		}
+		branch = typedExpressionRef{Unit: continuation.Match.Unit, ID: id}
+	} else if condition.Kind() != Bool {
+		return RuntimeValue{}, typeDiagnostic(fmt.Errorf("if condition must be Bool, got %s", kindName(condition.Kind())))
+	} else if condition.BoolValue() {
 		branch = continuation.ThenBranch
 	}
 	resolved, err := evaluateTypedExpressionReference(branch, state, continuation.Frame)
@@ -533,16 +563,25 @@ func resolveTypedUnaryContinuation(continuation *typedUnaryContinuation, resolve
 	return runtimeValueWithExpressionSources(result, continuation.SourcePath, continuation.Span, operand), nil
 }
 
-func resolveTypedIndexContinuation(continuation *typedIndexContinuation, resolve func(*RuntimeValue) error) (RuntimeValue, error) {
+func resolveTypedIndexContinuation(continuation *typedIndexContinuation, state *EvaluationState, resolve func(*RuntimeValue) error) (RuntimeValue, error) {
 	base, key := continuation.Base, continuation.Key
 	if err := resolve(&base); err != nil {
 		return RuntimeValue{}, err
 	}
+	if skipSelection(base, continuation.Optional, continuation.Chain) {
+		return missingSelection(base, continuation.SourcePath, continuation.Span), nil
+	}
+	if continuation.KeyExpression.Unit != nil {
+		var err error
+		key, err = evaluateTypedExpressionReference(continuation.KeyExpression, state, continuation.Frame)
+		if err != nil {
+			return RuntimeValue{}, err
+		}
+	}
 	if err := resolve(&key); err != nil {
 		return RuntimeValue{}, err
 	}
-
-	indexed, err := applyRuntimeIndexAccess(base, key)
+	indexed, err := selectValue(base, key, continuation.Optional, continuation.OptionalField)
 	if err != nil {
 		return RuntimeValue{}, err
 	}
@@ -597,8 +636,13 @@ func resolveTypedOverlayContinuation(continuation *typedOverlayContinuation, sta
 	if err := resolve(&patch); err != nil {
 		return RuntimeValue{}, err
 	}
-	annotateRuntimeKubernetesMergeSchema(&base, patch, state.Module)
-	merged, err := mergeRuntimeValues(base, patch, state.Budget)
+	var merged RuntimeValue
+	var err error
+	if continuation.Kubernetes {
+		merged, err = mergeManifest(base, patch, state)
+	} else {
+		merged, err = mergeWithPolicy(base, patch, false, state.Budget)
+	}
 	if err != nil {
 		return RuntimeValue{}, err
 	}
@@ -616,9 +660,9 @@ func resolveTypedRemovalContinuation(continuation *typedRemovalContinuation, sta
 	}
 	var err error
 	for _, path := range continuation.Paths {
-		value, err = removeRuntimePath(value, strings.Split(strings.TrimPrefix(path, "."), "."))
+		value, err = removeRuntimePath(value, path)
 		if err != nil {
-			return RuntimeValue{}, fmt.Errorf("path %s: %w", path, err)
+			return RuntimeValue{}, fmt.Errorf("path %q: %w", path, err)
 		}
 	}
 	if err := validateRuntimeInheritedConstraints(value); err != nil {
@@ -645,34 +689,30 @@ func unresolvedRuntimeNodeLocations(reference *runtimeReference) []SourceDiagnos
 	return locations
 }
 
-func runtimeValueTypeProvenance(value RuntimeValue, typeExpr ResolvedType, types map[string]ResolvedType) (bool, bool) {
-	typing := value.Metadata().Typing
-	if typing == nil {
-		return false, false
-	}
-	hasProvenance := false
-	for _, provenance := range typing.TypeProvenance {
-		hasProvenance = true
-		matches, compatible := staticTypeAssignable(provenance.Type, typeExpr, provenance.Types)
-		if compatible && matches {
-			return true, true
-		}
-		matches, compatible = staticTypeAssignable(provenance.Type, typeExpr, types)
-		if compatible && matches {
-			return true, true
-		}
-	}
-	if provenance := typing.SchemaProvenance; provenance != nil {
-		hasProvenance = true
-		if !provenance.Unknown && provenance.Type != nil {
-			matches, compatible := staticTypeAssignable(*provenance.Type, typeExpr, types)
-			if compatible && matches {
-				return true, true
+func matchesDeclaredType(value RuntimeValue, query ResolvedType, types map[string]ResolvedType) bool {
+	for {
+		if typing := value.Metadata().Typing; typing != nil {
+			for _, origin := range typing.TypeProvenance {
+				if matches, known := staticTypeAssignable(origin.Type, query, origin.Types); known && matches {
+					return true
+				}
+				if matches, known := staticTypeAssignable(origin.Type, query, types); known && matches {
+					return true
+				}
 			}
 		}
+		if value.Kind() != Node || value.Base == nil {
+			return false
+		}
+		value = *value.Base
 	}
+}
 
-	return hasProvenance, false
+func (state *EvaluationState) moduleAnalysis() *TypeAnalysisContext {
+	if state == nil || state.Module == nil {
+		return nil
+	}
+	return state.Module.Analysis
 }
 
 func runtimeBundleDescendants(bundle RuntimeBundle) []RuntimeValue {
@@ -688,23 +728,18 @@ func runtimeDescendantValues(values []RuntimeValue) []RuntimeValue {
 	result := make([]RuntimeValue, 0)
 	var visit func(RuntimeValue)
 	visit = func(value RuntimeValue) {
-		if value.Kind() == Node && value.Base != nil {
+		contents := runtimeNodeContents(value)
+		if contents.Kind() == Map {
 			result = append(result, value)
-			visit(*value.Base)
-
-			return
-		}
-		if value.Kind() == Map {
-			result = append(result, value)
-			for _, entry := range value.Map {
+			for _, entry := range contents.Map {
 				visit(entry.Value)
 			}
 
 			return
 		}
-		if value.Kind() == List || value.Kind() == AdapterBundle {
+		if contents.Kind() == List || contents.Kind() == AdapterBundle {
 			result = append(result, value)
-			for _, item := range value.List {
+			for _, item := range contents.List {
 				visit(item)
 			}
 		}
@@ -895,7 +930,7 @@ func validateRuntimeRule(validation RuntimeValidation, state *EvaluationState, r
 		if span.End <= span.Start {
 			path, span = failure.Path, failure.Span
 		}
-		diagnostics[index] = SourceDiagnosticError{Path: path, Code: "E501", Message: message, Span: span, Related: related, Cause: errors.New(message)}
+		diagnostics[index] = SourceDiagnosticError{Path: path, Code: "E501", Message: message, Span: span, Related: related, OmitSourceSnippet: failure.OmitSourceSnippet, Cause: errors.New(message)}
 	}
 
 	return errors.Join(diagnostics...)
@@ -923,7 +958,7 @@ func invokeRuntimeRule(rule RuntimeRule, value RuntimeValue, state *EvaluationSt
 		return nil, fmt.Errorf("resolve Rule target for %q: %w", rule.Name, err)
 	}
 	parameter := rule.ParameterDefinitions[0]
-	if err := checkRuntimeType(value, parameter.Type, rule.Types, make(map[string]bool)); err != nil {
+	if err := checkRuntimeType(value, parameter.Type, rule.Types, make(map[string]bool), state.moduleAnalysis()); err != nil {
 		return nil, fmt.Errorf("rule %q argument %q does not match its type: %w", rule.Name, parameter.Name, err)
 	}
 	child := *state
@@ -938,18 +973,30 @@ func invokeRuntimeRule(rule RuntimeRule, value RuntimeValue, state *EvaluationSt
 	if rule.ModuleContext != nil {
 		child.Module = rule.ModuleContext
 	}
+	protected := state.protectedRule || protectedRuleValue(value)
+	if protected && !state.protectedRule {
+		state.protectedRule = true
+		defer func() { state.protectedRule = false }()
+	}
 	var failures []RuleFailure
 	for _, requirement := range rule.Requirements {
 		child.SourcePath = requirement.SourcePath
 		if !requirement.Expression.isValid() {
 			return nil, fmt.Errorf("line %d: rule %q require %q has an invalid typed expression reference", requirement.Line, rule.Name, requirement.Source)
 		}
-		condition, actual, err := evaluateRuntimeRuleRequirement(requirement.Expression, &child, resolve)
+		condition, actual, err := evaluateRuntimeRuleRequirement(requirement.Expression, &child, resolve, protected)
 		if err != nil {
 			return nil, fmt.Errorf("line %d: rule %q require %q: %w", requirement.Line, rule.Name, requirement.Source, err)
 		}
 		if condition.IsRuleResult() {
-			failures = append(failures, condition.RuleResult.Failures...)
+			for _, failure := range condition.RuleResult.Failures {
+				if protected {
+					failure.OmitSourceSnippet = true
+					failure.Target = ""
+					failure.Actual = redactedValidationValue
+				}
+				failures = append(failures, failure)
+			}
 
 			continue
 		}
@@ -957,13 +1004,20 @@ func invokeRuntimeRule(rule RuntimeRule, value RuntimeValue, state *EvaluationSt
 			return nil, typeDiagnostic(fmt.Errorf("line %d: rule %q require %q must be Bool, got %s", requirement.Line, rule.Name, requirement.Source, kindName(condition.Kind())))
 		}
 		if !condition.Value.Bool {
-			if actual == "" {
-				actual = "require result: false"
+			target := ""
+			redacted := protected || actual == redactedValidationValue
+			if redacted {
+				actual = redactedValidationValue
+			} else {
+				target = runtimeKubernetesResourceTarget(value)
+				if actual == "" {
+					actual = "require result: false"
+				}
 			}
 			failures = append(failures, RuleFailure{
 				Rule: rule.Name, Expression: requirement.Source, Message: requirement.Message, Line: requirement.Line,
 				Path: requirement.SourcePath, Span: requirement.Span, Actual: actual,
-				Target: runtimeKubernetesResourceTarget(value),
+				Target: target, OmitSourceSnippet: redacted,
 			})
 		}
 	}
@@ -971,7 +1025,36 @@ func invokeRuntimeRule(rule RuntimeRule, value RuntimeValue, state *EvaluationSt
 	return failures, nil
 }
 
-func evaluateRuntimeRuleRequirement(reference typedExpressionRef, state *EvaluationState, resolve func(*RuntimeValue) error) (RuntimeValue, string, error) {
+// A partially protected aggregate must never be serialized into a diagnostic.
+func protectedRuleValue(value RuntimeValue) bool {
+	if value.Value.OmitSourceSnippet {
+		return true
+	}
+	if value.Base != nil && protectedRuleValue(*value.Base) {
+		return true
+	}
+	if kind, ok := runtimeStringField(value, "kind"); ok && kind == "Secret" {
+		if _, data := value.MapLookup("data"); data {
+			return true
+		}
+		if _, data := value.MapLookup("stringData"); data {
+			return true
+		}
+	}
+	for _, entry := range value.Map {
+		if protectedRuleValue(entry.Value) {
+			return true
+		}
+	}
+	for _, item := range value.List {
+		if protectedRuleValue(item) {
+			return true
+		}
+	}
+	return false
+}
+
+func evaluateRuntimeRuleRequirement(reference typedExpressionRef, state *EvaluationState, resolve func(*RuntimeValue) error, protected bool) (RuntimeValue, string, error) {
 	node, ok := reference.nodePtr()
 	if !ok {
 		return RuntimeValue{}, "", sourceDiagnostic(state.SourcePath, SourceSpan{}, errors.New("invalid typed arena expression ID"))
@@ -1018,6 +1101,12 @@ func evaluateRuntimeRuleRequirement(reference typedExpressionRef, state *Evaluat
 	}
 	if err := resolve(&condition); err != nil {
 		return RuntimeValue{}, "", err
+	}
+	if condition.Kind() != Bool || condition.Value.Bool {
+		return condition, "", nil
+	}
+	if protected || protectedRuleValue(left) || protectedRuleValue(right) {
+		return condition, redactedValidationValue, nil
 	}
 	actual := left
 	if leftIsLiteral {

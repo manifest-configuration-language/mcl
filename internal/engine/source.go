@@ -72,9 +72,11 @@ func sourceDiagnosticWithRelated(path string, span SourceSpan, err error, relate
 		return err
 	}
 	if diagnostic, ok := SourceDiagnosticFromError(err); ok {
-		if diagnostic.Path == "" && diagnostic.Span.End <= diagnostic.Span.Start {
+		if diagnostic.Path == "" {
 			diagnostic.Path = path
-			diagnostic.Span = span
+			if diagnostic.Span.End <= diagnostic.Span.Start {
+				diagnostic.Span = span
+			}
 		}
 		if len(diagnostic.Related) == 0 {
 			diagnostic.Related = related

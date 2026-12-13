@@ -33,6 +33,7 @@ depends = ["test", "lint", "go:format:check", "wasm:check"]
 
 [tasks."wasm:check"]
 description = "Build and verify the browser WebAssembly runtime"
+depends = ["wasm:build"]
 run = "node ./cmd/mcl-wasm/check.mjs"
 
 [tasks."wasm:build"]

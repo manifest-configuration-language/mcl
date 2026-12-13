@@ -85,14 +85,6 @@ func complete(ctx context.Context, source string, position Position, projectRoot
 		{Label: "false", Kind: 14, Detail: "真偽値"},
 		{Label: "null", Kind: 14, Detail: "null値"},
 	}
-	for _, function := range engine.StandardLibraryFunctions() {
-		if function.Module != "std:core" && function.Module != "std:list" && function.Module != "std:map" && function.Module != "std:string" {
-			continue
-		}
-		items = append(items, CompletionItem{
-			Label: function.Name, Kind: 3, Detail: "標準関数", Documentation: function.Documentation,
-		})
-	}
 	lines := strings.Split(source, "\n")
 	if position.Line < 0 || position.Line >= len(lines) {
 		return items
@@ -104,6 +96,47 @@ func complete(ctx context.Context, source string, position Position, projectRoot
 		start--
 	}
 	prefix := string(runes[start:end])
+	if matches := matchCaseItems(lines, position.Line, string(runes[:end])); len(matches) > 0 {
+		return matches
+	}
+	if start > 0 && runes[start-1] == '.' {
+		aliasStart := start - 1
+		for aliasStart > 0 && IsIdentifierRune(runes[aliasStart-1]) {
+			aliasStart--
+		}
+		alias := string(runes[aliasStart : start-1])
+		candidate := slices.Clone(lines)
+		candidate[position.Line] = string(runes[:start]) + "member" + string(runes[end:])
+		if parsed, err := AnalyzeSource(strings.Join(candidate, "\n")); err == nil {
+			offset, _ := offsetAtUTF16(source, position)
+			if decl := parsed.importAt(alias, offset); decl != nil && strings.HasPrefix(decl.ModulePath, "std:") {
+				var members []CompletionItem
+				for _, fn := range engine.StandardLibraryFunctions() {
+					if fn.Module == decl.ModulePath && strings.HasPrefix(fn.Name, prefix) {
+						members = append(members, CompletionItem{Label: fn.Name, Kind: 3, Detail: standardLibrarySignature(alias+"."+fn.Name, fn), Documentation: fn.Documentation})
+					}
+				}
+				return members
+			}
+			rootStart := aliasStart
+			for rootStart > 0 && (IsIdentifierRune(runes[rootStart-1]) || runes[rootStart-1] == '.') {
+				rootStart--
+			}
+			name := string(runes[rootStart : start-1])
+			if name != "" && !strings.HasPrefix(name, ".") {
+				ref := &syntax.ReferenceExpr{ExprBase: syntax.ExprBase{Span: syntax.SourceSpan{Start: offset - len(prefix) - len(name) - 1, End: offset - len(prefix) - 1}}, Name: name}
+				if fields := engine.ReferenceFields(parsed.Module, ref); fields != nil {
+					var members []CompletionItem
+					for _, field := range fields {
+						if strings.HasPrefix(field.Name, prefix) {
+							members = append(members, CompletionItem{Label: field.Name, Kind: 10, Detail: completionTypeName(field.Type)})
+						}
+					}
+					return members
+				}
+			}
+		}
+	}
 	index, cached := projectSnapshot.SemanticIndex(entrypoint)
 	var parseErr error
 	if !cached {
@@ -147,13 +180,18 @@ func complete(ctx context.Context, source string, position Position, projectRoot
 			items = append(items, CompletionItem{Label: binding.Name, Kind: 6, Detail: "ローカル変数"})
 		}
 	}
+	for _, function := range engine.StandardLibraryFunctions() {
+		if engine.IsPrelude(function.Name) && function.Module == "" {
+			items = append(items, CompletionItem{Label: function.Name, Kind: 3, Detail: standardLibrarySignature(function.Name, function), Documentation: function.Documentation})
+		}
+	}
 	if fields := schemaFieldCompletions(ctx, position, lines, runes, end, projectRoot, entrypoint, projectFiles, sourcePath); len(fields) != 0 {
 		items = appendFieldCompletions(items, fields)
 	}
 	if fields := helmSchemaFieldCompletions(ctx, position, lines, runes, end, projectRoot, entrypoint, projectFiles, sourcePath); len(fields) != 0 {
 		items = appendFieldCompletions(items, fields)
 	}
-	if fields := helmRenderOptionCompletions(position, lines, runes, end); len(fields) != 0 {
+	if fields := standardOptionCompletions(position, lines, runes, end); len(fields) != 0 {
 		items = append(items, fields...)
 	}
 	if fields := kubernetesSchemaFieldCompletions(position, lines, runes, end); len(fields) != 0 {
@@ -171,9 +209,9 @@ func complete(ctx context.Context, source string, position Position, projectRoot
 	return filtered
 }
 
-func helmRenderOptionCompletions(position Position, lines []string, runes []rune, cursor int) []CompletionItem {
+func standardOptionCompletions(position Position, lines []string, runes []rune, cursor int) []CompletionItem {
 	line := lines[position.Line]
-	const placeholder = "__mcl_helm_render_option_completion__"
+	const placeholder = "__mcl_option_completion__"
 	start := cursor
 	for start > 0 && IsIdentifierRune(runes[start-1]) {
 		start--
@@ -190,7 +228,7 @@ func helmRenderOptionCompletions(position Position, lines []string, runes []rune
 	if err != nil {
 		return nil
 	}
-	insideOptions := false
+	var fields []engine.TypeField
 	usedOptions := make(map[string]bool)
 	VisitModuleExpressions(index.Module, func(expression syntax.Expr) {
 		call, ok := expression.(*syntax.CallExpr)
@@ -198,7 +236,12 @@ func helmRenderOptionCompletions(position Position, lines []string, runes []rune
 			return
 		}
 		callee, ok := call.Callee.(*syntax.ReferenceExpr)
-		if !ok || callee.Name != "helm.render" {
+		if !ok {
+			return
+		}
+		alias, member, qualified := strings.Cut(callee.Name, ".")
+		imp := index.importAt(alias, callee.ExprSpan().Start)
+		if !qualified || imp == nil {
 			return
 		}
 		options, ok := call.Arguments[1].(*syntax.MapExpr)
@@ -208,7 +251,14 @@ func helmRenderOptionCompletions(position Position, lines []string, runes []rune
 		if !slices.ContainsFunc(options.Entries, func(entry syntax.ExprMapEntry) bool { return entry.Key == placeholder }) {
 			return
 		}
-		insideOptions = true
+		switch {
+		case imp.ModulePath == "std:helm" && member == "render":
+			fields = engine.HelmRenderOptionFields()
+		case imp.ModulePath == "std:lifecycle" && member == "attach":
+			fields = engine.LifecycleOptionFields()
+		default:
+			return
+		}
 		for _, entry := range options.Entries {
 			if entry.Key == placeholder {
 				continue
@@ -216,11 +266,10 @@ func helmRenderOptionCompletions(position Position, lines []string, runes []rune
 			usedOptions[entry.Key] = true
 		}
 	})
-	if !insideOptions {
+	if len(fields) == 0 {
 		return nil
 	}
 
-	fields := engine.HelmRenderOptionFields()
 	items := make([]CompletionItem, 0, len(fields))
 	for _, field := range fields {
 		if usedOptions[field.Name] {
@@ -311,95 +360,12 @@ func namedArgumentCompletions(source string, position Position, prefixStart int,
 	if err != nil {
 		return nil
 	}
-	var selected *syntax.CallExpr
-	VisitModuleExpressions(index.Module, func(expression syntax.Expr) {
-		call, ok := expression.(*syntax.CallExpr)
-		if !ok || !spanContains(call.ExprSpan(), cursorOffset) {
-			return
-		}
-		if selected == nil || call.ExprSpan().End-call.ExprSpan().Start < selected.ExprSpan().End-selected.ExprSpan().Start {
-			selected = call
-		}
-	})
+	selected := innermostCall(index, cursorOffset)
 	if selected == nil {
 		return nil
 	}
-	callee, ok := selected.Callee.(*syntax.ReferenceExpr)
-	if !ok {
-		return nil
-	}
-	var parameters []syntax.RuleParameter
-	if alias, member, qualified := strings.Cut(callee.Name, "."); qualified {
-		if alias == "" || member == "" || strings.Contains(member, ".") || resolveImport == nil || readSource == nil || entrypoint == "" || index.LocalAt(alias, callee.ExprSpan().Start).Found {
-			return nil
-		}
-		var modulePath string
-		var foundImport bool
-		for _, node := range index.Module.Nodes {
-			declaration, ok := node.(*syntax.ImportDeclaration)
-			if !ok || declaration.Text || declaration.Name != alias || strings.HasPrefix(declaration.ModulePath, "std:") {
-				continue
-			}
-			if foundImport {
-				return nil
-			}
-			modulePath = declaration.ModulePath
-			foundImport = true
-		}
-		if !foundImport {
-			return nil
-		}
-		var function *syntax.FunctionDeclaration
-		if projectSnapshot != nil {
-			if targetPath, resolved := projectSnapshot.ResolveImport(entrypoint, modulePath); resolved {
-				if targetIndex, found := projectSnapshot.SemanticIndex(targetPath); found {
-					ambiguous := false
-					for _, node := range targetIndex.Module.Nodes {
-						candidate, ok := node.(*syntax.FunctionDeclaration)
-						if !ok || !candidate.Exported || candidate.Name != member || candidate.Function == nil {
-							continue
-						}
-						if function != nil {
-							function = nil
-							ambiguous = true
-							break
-						}
-						function = candidate
-					}
-					if ambiguous {
-						return nil
-					}
-				}
-			} else {
-				return nil
-			}
-		} else {
-			function = loadImportedFunctionModuleUsing(entrypoint, modulePath, resolveImport, readSource).functions[member]
-		}
-		if function == nil {
-			return nil
-		}
-		parameters = function.Function.Parameters
-	} else {
-		if index.LocalAt(callee.Name, callee.ExprSpan().Start).Found {
-			return nil
-		}
-		var function *syntax.FunctionDeclaration
-		for _, node := range index.Module.Nodes {
-			declaration, ok := node.(*syntax.FunctionDeclaration)
-			if !ok || declaration.Function == nil || declaration.Name != callee.Name {
-				continue
-			}
-			if function != nil {
-				return nil
-			}
-			function = declaration
-		}
-		if function == nil {
-			return nil
-		}
-		parameters = function.Function.Parameters
-	}
+	signature := resolveSignature(index, selected, candidate, entrypoint, resolveImport, readSource, projectSnapshot)
+	parameters := signature.parameters
 	currentArgument := -1
 	for argumentIndex, argument := range selected.Arguments {
 		if argumentIndex < len(selected.ArgumentNameSpans) && spanContains(selected.ArgumentNameSpans[argumentIndex], cursorOffset) || spanContains(argument.ExprSpan(), cursorOffset) {
@@ -408,28 +374,17 @@ func namedArgumentCompletions(source string, position Position, prefixStart int,
 			break
 		}
 	}
-	used := make(map[string]bool)
-	positionals := 0
-	for argumentIndex, name := range selected.ArgumentNames {
-		if argumentIndex == currentArgument {
-			if name == "" {
-				positionals++
-			}
-
-			continue
-		}
-		if name == "" {
-			positionals++
-		} else {
-			used[name] = true
-		}
+	if currentArgument < 0 {
+		return nil
 	}
-	for parameterIndex := 0; parameterIndex < positionals && parameterIndex < len(parameters); parameterIndex++ {
-		used[parameters[parameterIndex].Name] = true
-	}
+	names := slices.Clone(selected.ArgumentNames)
 	var items []CompletionItem
 	for _, parameter := range parameters {
-		if used[parameter.Name] {
+		if parameter.Default == nil {
+			continue
+		}
+		names[currentArgument] = parameter.Name
+		if !engine.ValidCallArguments(parameters, names) {
 			continue
 		}
 		insertText := parameter.Name + " = "
@@ -609,4 +564,43 @@ func appendFieldCompletions(items []CompletionItem, fields []string) []Completio
 
 func offsetAtUTF16(source string, position Position) (int, error) {
 	return sourceindex.New(source).OffsetAt(sourceindex.Position{Line: position.Line, Character: position.Character})
+}
+
+func matchCaseItems(lines []string, line int, before string) []CompletionItem {
+	trimmed := strings.TrimLeft(before, " ")
+	if !strings.HasPrefix(trimmed, "case ") && trimmed != "" {
+		return nil
+	}
+	if !strings.Contains(strings.Join(lines[:line], "\n"), "match ") {
+		return nil
+	}
+	indent := before[:len(before)-len(trimmed)]
+	if len(indent) == 0 {
+		return nil
+	}
+	const marker = "__mcl_case_completion__"
+	candidate := slices.Clone(lines)
+	candidate[line] = indent + "case \"" + marker + "\":\n" + indent + "  null"
+	index, err := AnalyzeSource(strings.Join(candidate, "\n"))
+	if err != nil {
+		return nil
+	}
+	var items []CompletionItem
+	VisitModuleExpressions(index.Module, func(expression syntax.Expr) {
+		match, ok := expression.(*syntax.MatchExpr)
+		if !ok || !slices.ContainsFunc(match.Cases, func(arm syntax.MatchCase) bool { return arm.Tag == marker }) {
+			return
+		}
+		for _, tag := range engine.UnhandledMatchTags(index.Module, match) {
+			insert := strconv.Quote(tag) + ":"
+			if trimmed == "" {
+				insert = "case " + insert
+			}
+			if strings.HasPrefix(trimmed, "case \"") {
+				insert = strings.TrimPrefix(insert, "\"")
+			}
+			items = append(items, CompletionItem{Label: tag, InsertText: insert, Detail: "未処理のケース", Kind: 12})
+		}
+	})
+	return items
 }

@@ -130,8 +130,8 @@ func sameStaticBinaryReference(left, right Expr, bindings map[string]TypeAnalysi
 		if _, isRef := right.(*ReferenceExpr); !isRef {
 			return false
 		}
-	case *OptionalReferenceExpr:
-		if _, isOpt := right.(*OptionalReferenceExpr); !isOpt {
+	case *IndexExpr:
+		if _, isOpt := right.(*IndexExpr); !isOpt {
 			return false
 		}
 	default:

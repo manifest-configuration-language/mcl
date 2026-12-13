@@ -30,7 +30,7 @@ const allKeywords = uniqueSorted(keywordsIn(grammar));
 const typeKeywords = uniqueSorted(keywordsIn(ruleBody("PrimitiveType")));
 const constantKeywords = uniqueSorted([
   ...keywordsIn(ruleBody("PrimaryExpression")),
-  ...keywordsIn(ruleBody("DescendantsQuery")).filter((keyword) => keyword === "output"),
+  ...keywordsIn(ruleBody("ValidateStatement")).filter((keyword) => keyword === "output"),
 ]);
 const operatorKeywords = uniqueSorted([
   ...keywordsIn(ruleBody("UnaryExpression")),
@@ -54,7 +54,7 @@ function escapeRegex(value) {
 }
 
 // Assignment uses the literal "=" token instead of the Lezer Operator token.
-const operators = uniqueSorted([...tokenValues("Operator"), ...tokenValues("Minus"), ...tokenValues("Spread"), "="])
+const operators = uniqueSorted([...tokenValues("Operator"), ...tokenValues("Minus"), ...tokenValues("Spread"), "=", "=>", "->", "|", "?.", "?["])
   .sort((left, right) => right.length - left.length || left.localeCompare(right));
 const operatorPattern = `(?:${operators.map(escapeRegex).join("|")})`;
 

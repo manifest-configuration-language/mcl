@@ -150,7 +150,8 @@ func (source expressionSource) startsWithKeyword(keyword string) bool {
 	cursor := expressionSourceCursor{source: source}
 	lexeme, ok := cursor.next()
 
-	return ok && lexeme.kind == sourceLexemeIdentifier && source.Text(lexeme.start, lexeme.end) == keyword
+	return ok && lexeme.kind == sourceLexemeIdentifier && source.Text(lexeme.start, lexeme.end) == keyword &&
+		lexeme.end < source.Len() && source.Text(lexeme.end, lexeme.end+1) == " " && source.Text(source.Len()-1, source.Len()) == ":"
 }
 
 func (source expressionSource) endsWithHeader(keyword string) bool {

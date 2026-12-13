@@ -11,7 +11,8 @@ func TestEvaluateFunctionCompositionAcrossImports(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	library := `export fn combine(base: Int, amount: Int = base + 1) -> Int = base + amount
+	library := `export fn combine(base: Int, amount: Int = base + 1) -> Int:
+  base + amount
 `
 	if err := os.WriteFile(filepath.Join(root, "functions.mcl"), []byte(library), 0o600); err != nil {
 		t.Fatal(err)
@@ -19,14 +20,17 @@ func TestEvaluateFunctionCompositionAcrossImports(t *testing.T) {
 
 	const source = `import "./functions.mcl" as shared
 
-fn first(value: Int) -> Int = later(value)
-fn later(value: Int) -> Int = value + 1
-fn caller(amount: Int) -> Int = shared.combine(base = 2)
+fn first(value: Int) -> Int:
+  later(value)
+fn later(value: Int) -> Int:
+  value + 1
+fn caller(amount: Int) -> Int:
+  shared.combine(2)
 
 let combine = shared.combine
-let importedDefault = shared.combine(base = 2)
-let functionValueNamed = combine(amount = 10, base = 4)
-let functionValueDefault = combine(base = 5)
+let importedDefault = shared.combine(2)
+let functionValueNamed = combine(4, amount = 10)
+let functionValueDefault = combine(5)
 let definitionDefault = caller(100)
 let forwardFunction = first(6)
 
@@ -69,16 +73,19 @@ func TestEvaluateListSpreadAndTypedRecordArgument(t *testing.T) {
 
 	const source = `type ServiceConfig = { name: String, port: Int }
 
-fn service(config: ServiceConfig) -> Map<String, Any> = {
-  name: config.name,
-  port: config.port,
-}
+fn service(config: ServiceConfig) -> Map<String, Any>:
+  name: config.name
+  port: config.port
 
 let config: ServiceConfig =
   name: "api"
   port: 8080
 let nested = [2, 3]
-let values = [1, ...nested, ...[], ...[4, 5]]
+let values =
+  - 1
+  - ...nested
+  - ...[]
+  - ...[4, 5]
 let manifest = service(config)
 
 emit each values
@@ -127,7 +134,8 @@ func TestEvaluateTopLevelLetCanCallLaterFunction(t *testing.T) {
 	t.Parallel()
 
 	const source = `let result = later(3)
-fn later(value: Int) -> Int = value + 1
+fn later(value: Int) -> Int:
+  value + 1
 emit result
 `
 	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
@@ -143,9 +151,11 @@ emit result
 func TestEvaluateFunctionForwardReferenceCapturesOnlyEarlierLets(t *testing.T) {
 	t.Parallel()
 
-	const source = `fn first() -> Int = later()
+	const source = `fn first() -> Int:
+  later()
 let base = 1
-fn later() -> Int = base
+fn later() -> Int:
+  base
 emit first()
 `
 	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
@@ -158,11 +168,13 @@ emit first()
 	}
 }
 
-func TestEvaluateInferredForwardFunctionReference(t *testing.T) {
+func TestEvaluateTypedForwardFunctionReference(t *testing.T) {
 	t.Parallel()
 
-	const source = `fn first(value: Int) = later(value)
-fn later(value: Int) = value + 1
+	const source = `fn first(value: Int) -> Int:
+  later(value)
+fn later(value: Int) -> Int:
+  value + 1
 let result = first(3)
 emit result
 `
@@ -180,9 +192,11 @@ func TestEvaluateForwardFunctionCallRequiresCapturedLetsToBeInitialized(t *testi
 	t.Parallel()
 
 	const source = `let result = later()
-fn first() -> Int = later()
+fn first() -> Int:
+  later()
 let base = 1
-fn later() -> Int = base
+fn later() -> Int:
+  base
 emit result
 `
 	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}}); err == nil || !strings.Contains(err.Error(), `requires let "base" to be initialized`) {

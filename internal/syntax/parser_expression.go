@@ -90,7 +90,7 @@ func (parser *expressionParser) parse(minimumPrecedence int, stops map[string]bo
 	if err != nil {
 		return nil, err
 	}
-	left, err = parser.parsePostfix(left, stops, false)
+	left, err = parser.parsePostfix(left, stops)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +153,7 @@ func (parser *expressionParser) parsePrefix(stops map[string]bool) (Expr, error)
 		}
 		setExprSpan(expression, parser.source.PhysicalSpan(start, closing.end))
 
-		return parser.parsePostfix(expression, stops, true)
+		return expression, nil
 	case lexeme.kind == sourceLexemeSymbol && text == "[":
 		return parser.parseInlineList(lexeme)
 	case lexeme.kind == sourceLexemeSymbol && text == "{":
@@ -190,7 +190,7 @@ func (parser *expressionParser) parsePrefix(stops map[string]bool) (Expr, error)
 			return nil, fmt.Errorf("invalid identifier %q", text)
 		}
 
-		return parser.parseReferencePath(lexeme)
+		return &ReferenceExpr{ExprBase: ExprBase{Span: parser.source.PhysicalSpan(start, lexeme.end)}, Name: text}, nil
 	case lexeme.kind == sourceLexemeSymbol && text == ".":
 		return parser.parseRootPath(lexeme)
 	default:
@@ -206,6 +206,7 @@ func (parser *expressionParser) parseInlineList(open sourceLexeme) (Expr, error)
 	}
 
 	items := make([]Expr, 0, 2)
+	var itemSpans []SourceSpan
 	spreads := make([]bool, 0, 2)
 	for {
 		spread := false
@@ -225,6 +226,7 @@ func (parser *expressionParser) parseInlineList(open sourceLexeme) (Expr, error)
 			return nil, err
 		}
 		items = append(items, item)
+		itemSpans = append(itemSpans, item.ExprSpan())
 		spreads = append(spreads, spread)
 		next, ok := parser.take()
 		if !ok {
@@ -232,12 +234,12 @@ func (parser *expressionParser) parseInlineList(open sourceLexeme) (Expr, error)
 		}
 		switch parser.lexemeText(next) {
 		case "]":
-			return &ListExpr{ExprBase: ExprBase{Span: parser.source.PhysicalSpan(open.start, next.end)}, Items: items, Spreads: spreads}, nil
+			return &ListExpr{ExprBase: ExprBase{Span: parser.source.PhysicalSpan(open.start, next.end)}, Items: items, Spreads: spreads, ItemSpans: itemSpans}, nil
 		case ",":
 			if closing, ok := parser.peek(0); ok && parser.lexemeText(closing) == "]" {
 				parser.take()
 
-				return &ListExpr{ExprBase: ExprBase{Span: parser.source.PhysicalSpan(open.start, closing.end)}, Items: items, Spreads: spreads}, nil
+				return &ListExpr{ExprBase: ExprBase{Span: parser.source.PhysicalSpan(open.start, closing.end)}, Items: items, Spreads: spreads, ItemSpans: itemSpans}, nil
 			}
 		default:
 			return nil, errors.New("expected ',' or ']' after list item")
@@ -253,43 +255,17 @@ func (parser *expressionParser) parseInlineMap(open sourceLexeme) (Expr, error) 
 	}
 
 	entries := make([]ExprMapEntry, 0, 2)
+	seen := map[string]bool{}
 	for {
-		keyToken, ok := parser.peek(0)
-		if !ok {
-			return nil, errors.New("unmatched opening brace")
+		entry, err := parser.parseMapKey()
+		if err != nil {
+			return nil, err
 		}
-		keyText := parser.lexemeText(keyToken)
-		entry := ExprMapEntry{KeySpan: parser.source.PhysicalSpan(keyToken.start, keyToken.end)}
-		switch keyToken.kind {
-		case sourceLexemeIdentifier:
-			next, hasNext := parser.peek(1)
-			if keyText == "key" && hasNext && parser.lexemeText(next) == "(" {
-				keyExpression, err := parser.parse(1, map[string]bool{":": true})
-				if err != nil {
-					return nil, err
-				}
-				call, ok := keyExpression.(*CallExpr)
-				if !ok {
-					return nil, errors.New("dynamic map keys must use key(expression)")
-				}
-				reference, isKey := call.Callee.(*ReferenceExpr)
-				if !isKey || reference.Name != "key" || len(call.Arguments) != 1 || call.ArgumentNames[0] != "" {
-					return nil, errors.New("dynamic map keys must use key(expression)")
-				}
-				entry.KeyExpr = call.Arguments[0]
-			} else {
-				parser.take()
-				entry.Key = keyText
+		if entry.KeyExpr == nil {
+			if seen[entry.Key] {
+				return nil, syntaxDiagnostic(fmt.Errorf("duplicate key %q", entry.Key), entry.KeySpan)
 			}
-		case sourceLexemeLiteral:
-			parser.take()
-			key, err := strconv.Unquote(keyText)
-			if err != nil {
-				return nil, fmt.Errorf("invalid map key: %w", err)
-			}
-			entry.Key = key
-		default:
-			return nil, errors.New("map keys must be identifiers, quoted strings, or key(expression)")
+			seen[entry.Key] = true
 		}
 		if colon, ok := parser.take(); !ok || parser.lexemeText(colon) != ":" {
 			return nil, errors.New("expected ':' after map key")
@@ -319,64 +295,93 @@ func (parser *expressionParser) parseInlineMap(open sourceLexeme) (Expr, error) 
 	}
 }
 
-func (parser *expressionParser) parseReferencePath(first sourceLexeme) (Expr, error) {
-	optional := false
-	last := first
+func (parser *expressionParser) parseMapKey() (ExprMapEntry, error) {
+	key, ok := parser.take()
+	if !ok {
+		return ExprMapEntry{}, errors.New("expected a map key")
+	}
+	text := parser.lexemeText(key)
+	entry := ExprMapEntry{KeySpan: parser.source.PhysicalSpan(key.start, key.end)}
+	switch {
+	case key.kind == sourceLexemeIdentifier:
+		if next, ok := parser.peek(0); text == "key" && ok && parser.lexemeText(next) == "(" {
+			return entry, syntaxDiagnostic(errors.New("use [expression]: instead of key(expression): for computed keys"), entry.KeySpan)
+		}
+		entry.Key = text
+	case key.kind == sourceLexemeLiteral:
+		value, err := strconv.Unquote(text)
+		if err != nil {
+			return entry, fmt.Errorf("invalid key: %w", err)
+		}
+		entry.Key = value
+	case text == "[":
+		expr, err := parser.parse(1, map[string]bool{"]": true})
+		if err != nil {
+			return entry, err
+		}
+		end, ok := parser.take()
+		if !ok || parser.lexemeText(end) != "]" {
+			return entry, errors.New("expected ']' after computed key")
+		}
+		entry.KeySpan = parser.source.PhysicalSpan(key.start, end.end)
+		if literal, ok := expr.(*StringExpr); ok {
+			entry.Key = literal.Value
+		} else {
+			entry.KeyExpr = expr
+		}
+	default:
+		return entry, errors.New("map keys must be identifiers, quoted strings, or [expression]")
+	}
+	return entry, nil
+}
+
+func (parser *expressionParser) parseRootPath(dot sourceLexeme) (Expr, error) {
+	path := &PathExpr{}
+	last := dot
 	for {
+		tok, ok := parser.take()
+		if !ok || tok.start != last.end {
+			return nil, errors.New("expected a field name after '.'")
+		}
+		var name string
+		var keySpan SourceSpan
+		switch {
+		case tok.kind == sourceLexemeIdentifier && parser.lexemeText(last) == ".":
+			name = parser.lexemeText(tok)
+			keySpan = parser.source.PhysicalSpan(tok.start, tok.end)
+			last = tok
+		case parser.lexemeText(tok) == "[" && (len(path.Keys) == 0 || parser.lexemeText(last) != "."):
+			lit, ok := parser.take()
+			if !ok || lit.kind != sourceLexemeLiteral {
+				return nil, errors.New("without: paths require fixed string keys")
+			}
+			value, err := strconv.Unquote(parser.lexemeText(lit))
+			if err != nil {
+				return nil, err
+			}
+			keySpan = parser.source.PhysicalSpan(lit.start, lit.end)
+			name = value
+			last, ok = parser.take()
+			if !ok || parser.lexemeText(last) != "]" {
+				return nil, errors.New("expected ']' after a fixed key")
+			}
+		default:
+			return nil, errors.New("expected a field name after '.'")
+		}
+		path.Keys = append(path.Keys, name)
+		path.KeySpans = append(path.KeySpans, keySpan)
 		next, ok := parser.peek(0)
 		if !ok || next.start != last.end {
 			break
 		}
-		text := parser.lexemeText(next)
-		optional = text == "?"
-		if optional {
-			dot, hasDot := parser.peek(1)
-			if !hasDot || parser.lexemeText(dot) != "." || dot.start != next.end {
-				break
-			}
-			parser.take()
-			next = dot
-			optional = true
-		}
-		if parser.lexemeText(next) != "." {
+		if parser.lexemeText(next) == "." {
+			last, _ = parser.take()
+		} else if parser.lexemeText(next) != "[" {
 			break
 		}
-		field, hasField := parser.peek(1)
-		if !hasField || field.kind != sourceLexemeIdentifier || field.start != next.end {
-			return nil, errors.New("expected a field name after '.'")
-		}
-		parser.take()
-		last, _ = parser.take()
 	}
-	span := parser.source.PhysicalSpan(first.start, last.end)
-	path := parser.source.Text(first.start, last.end)
-	if optional {
-		return &OptionalReferenceExpr{ExprBase: ExprBase{Span: span}, Path: path}, nil
-	}
-
-	return &ReferenceExpr{ExprBase: ExprBase{Span: span}, Name: path}, nil
-}
-
-func (parser *expressionParser) parseRootPath(dot sourceLexeme) (Expr, error) {
-	field, ok := parser.take()
-	if !ok || field.kind != sourceLexemeIdentifier || field.start != dot.end || !identifier(parser.lexemeText(field)) {
-		return nil, errors.New("expected a field name after '.'")
-	}
-	last := field
-	for {
-		next, ok := parser.peek(0)
-		if !ok || parser.lexemeText(next) != "." || next.start != last.end {
-			break
-		}
-		field, hasField := parser.peek(1)
-		if !hasField || field.kind != sourceLexemeIdentifier || field.start != next.end {
-			return nil, errors.New("expected a field name after '.'")
-		}
-		parser.take()
-		last, _ = parser.take()
-	}
-
-	return &PathExpr{ExprBase: ExprBase{Span: parser.source.PhysicalSpan(dot.start, last.end)}, Path: parser.source.Text(dot.start, last.end)}, nil
+	path.Span = parser.source.PhysicalSpan(dot.start, last.end)
+	return path, nil
 }
 
 func (parser *expressionParser) parseLambda(start sourceLexeme, stops map[string]bool) (Expr, error) {
@@ -442,8 +447,7 @@ parametersParsed:
 	return &LambdaExpr{ExprBase: ExprBase{Span: SourceSpan{Start: parser.source.PhysicalOffset(start.start), End: body.ExprSpan().End}}, Parameters: parameters, ParameterSpans: parameterSpans, Body: body}, nil
 }
 
-func (parser *expressionParser) parsePostfix(base Expr, stops map[string]bool, grouped bool) (Expr, error) {
-	postfixStarted := grouped
+func (parser *expressionParser) parsePostfix(base Expr, stops map[string]bool) (Expr, error) {
 	for {
 		token, ok := parser.peek(0)
 		if !ok || stops != nil && stops[parser.lexemeText(token)] {
@@ -467,6 +471,13 @@ func (parser *expressionParser) parsePostfix(base Expr, stops map[string]bool, g
 						return nil, errors.New("ref() does not accept named arguments")
 					}
 				}
+				if len(arguments) < 1 || len(arguments) > 2 {
+					bad := call.Delimiters.Close
+					if len(arguments) > 2 {
+						bad = arguments[2].ExprSpan()
+					}
+					return nil, syntaxDiagnostic(errors.New("expected ref(node) or ref(root, child)"), bad)
+				}
 				var target, child Expr
 				if len(arguments) > 0 {
 					target = arguments[0]
@@ -478,37 +489,53 @@ func (parser *expressionParser) parsePostfix(base Expr, stops map[string]bool, g
 			} else {
 				base = call
 			}
-			postfixStarted = true
-		case "[":
-			open, _ := parser.take()
-			key, err := parser.parse(1, map[string]bool{"]": true})
-			if err != nil {
-				return nil, err
-			}
-			closing, ok := parser.take()
-			if !ok || parser.lexemeText(closing) != "]" {
-				return nil, errors.New("unmatched opening bracket")
-			}
-			base = &IndexExpr{ExprBase: ExprBase{Span: SourceSpan{Start: base.ExprSpan().Start, End: parser.source.PhysicalOffset(closing.end)}}, Base: base, Key: key}
-			_ = open
-			postfixStarted = true
-		case ".":
-			if !postfixStarted {
-				return base, nil
+		case "?", "[", ".":
+			optional := parser.lexemeText(token) == "?"
+			start := token.start
+			if optional {
+				parser.take()
+				token, ok = parser.peek(0)
+				if !ok || token.start != start+1 || parser.lexemeText(token) != "." && parser.lexemeText(token) != "[" {
+					return nil, errors.New("expected '?.' or '?[' for optional selection")
+				}
 			}
 			parser.take()
-			field, ok := parser.take()
-			if !ok || field.kind != sourceLexemeIdentifier || !identifier(parser.lexemeText(field)) {
-				return nil, errors.New("expected a field name after '.'")
+			opSpan := parser.source.PhysicalSpan(start, token.end)
+			var key Expr
+			var end int
+			if parser.lexemeText(token) == "." {
+				field, ok := parser.take()
+				if !ok || field.kind != sourceLexemeIdentifier || field.start != token.end {
+					return nil, errors.New("expected a field name after '.'")
+				}
+				end = field.end
+				key = &StringExpr{ExprBase: ExprBase{Span: parser.source.PhysicalSpan(field.start, field.end)}, Value: parser.lexemeText(field)}
+			} else {
+				var err error
+				key, err = parser.parse(1, map[string]bool{"]": true})
+				if err != nil {
+					return nil, err
+				}
+				closing, ok := parser.take()
+				if !ok || parser.lexemeText(closing) != "]" {
+					return nil, errors.New("unmatched opening bracket")
+				}
+				end = closing.end
 			}
-			if reference, isDeferred := base.(*DeferredReferenceExpr); isDeferred {
-				reference.Path = append(reference.Path, parser.lexemeText(field))
-				reference.Span.End = parser.source.PhysicalOffset(field.end)
-
-				continue
+			span := SourceSpan{Start: base.ExprSpan().Start, End: parser.source.PhysicalOffset(end)}
+			if literal, ok := key.(*StringExpr); ok && !optional && identifier(literal.Value) {
+				switch ref := base.(type) {
+				case *ReferenceExpr:
+					ref.Name += "." + literal.Value
+					ref.Span = span
+					continue
+				case *DeferredReferenceExpr:
+					ref.Path = append(ref.Path, literal.Value)
+					ref.Span = span
+					continue
+				}
 			}
-			key := &StringExpr{ExprBase: ExprBase{Span: parser.source.PhysicalSpan(field.start, field.end)}, Value: parser.lexemeText(field)}
-			base = &IndexExpr{ExprBase: ExprBase{Span: SourceSpan{Start: base.ExprSpan().Start, End: key.ExprSpan().End}}, Base: base, Key: key}
+			base = &IndexExpr{ExprBase: ExprBase{Span: span}, Base: base, Key: key, Optional: optional, OperatorSpan: opSpan}
 		default:
 			return base, nil
 		}
@@ -586,6 +613,14 @@ func (parser *expressionParser) parseCallArguments(open sourceLexeme) ([]Expr, [
 
 func (parser *expressionParser) binaryOperator(lexeme sourceLexeme) (string, int, bool) {
 	operator := parser.lexemeText(lexeme)
+	precedence := operatorPrecedence(operator)
+	if precedence == 0 || lexeme.kind == sourceLexemeIdentifier && !parser.hasWhitespaceAround(lexeme) {
+		return "", 0, false
+	}
+	return operator, precedence, true
+}
+
+func operatorPrecedence(operator string) int {
 	precedence := 0
 	switch operator {
 	case "or":
@@ -602,14 +637,8 @@ func (parser *expressionParser) binaryOperator(lexeme sourceLexeme) (string, int
 		precedence = 6
 	case "*", "/", "%":
 		precedence = 7
-	default:
-		return "", 0, false
 	}
-	if lexeme.kind == sourceLexemeIdentifier && !parser.hasWhitespaceAround(lexeme) {
-		return "", 0, false
-	}
-
-	return operator, precedence, true
+	return precedence
 }
 
 func (parser *expressionParser) hasWhitespaceAfter(lexeme sourceLexeme) bool {
@@ -705,8 +734,6 @@ func setExprSpan(expression Expr, span SourceSpan) {
 		node.Span = span
 	case *ReferenceExpr:
 		node.Span = span
-	case *OptionalReferenceExpr:
-		node.Span = span
 	case *PathExpr:
 		node.Span = span
 	case *CallExpr:
@@ -722,6 +749,8 @@ func setExprSpan(expression Expr, span SourceSpan) {
 	case *DeferredReferenceExpr:
 		node.Span = span
 	case *ConditionalExpr:
+		node.Span = span
+	case *MatchExpr:
 		node.Span = span
 	case *ForExpr:
 		node.Span = span

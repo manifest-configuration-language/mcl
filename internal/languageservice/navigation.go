@@ -152,7 +152,10 @@ func standardLibraryHover(params NavigationParams, snapshot *ProjectSemanticSnap
 		if !spanContains(reference.Span, offset) {
 			continue
 		}
-		function, found := standardLibraryFunction("std:core", reference.Name)
+		if index.LocalAt(reference.Name, offset).Found || index.ResolveTopLevel(reference.Name, offset, false) >= 0 {
+			continue
+		}
+		function, found := standardLibraryFunction("", reference.Name)
 		if !found {
 			continue
 		}
@@ -160,7 +163,7 @@ func standardLibraryHover(params NavigationParams, snapshot *ProjectSemanticSnap
 		return &Hover{
 			Contents:        standardLibrarySignature(function.Name, function) + "\n" + function.Documentation,
 			Range:           SourceRangeAt(params.Source, reference.Span),
-			StandardLibrary: &StandardLibraryFunctionHover{Module: "std:core", Name: function.Name},
+			StandardLibrary: &StandardLibraryFunctionHover{Module: "", Name: function.Name},
 		}
 	}
 
@@ -341,7 +344,11 @@ func DeclarationHover(node syntax.ASTNode, source string) string {
 			prefix = "export " + prefix
 		}
 
-		return prefix + declaration.Name + " = " + TypeText(source, declaration.TypeSpec)
+		text := prefix + declaration.Name + " = " + TypeText(source, declaration.TypeSpec)
+		if declaration.Constraint != "" {
+			text += " using " + declaration.Constraint
+		}
+		return text
 	case *syntax.LetDeclaration:
 		prefix := "let "
 		if declaration.Parameter {

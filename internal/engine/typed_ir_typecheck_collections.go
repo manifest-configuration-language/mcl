@@ -136,7 +136,7 @@ func typePrimitiveMapExpression(unit *typedUnit, expression Expr, inferred Resol
 			if !ok {
 				return typedNode{}, false
 			}
-			typed.entries = append(typed.entries, typedNodeMapEntry{key: key, keySpan: entry.KeySpan, keyExpression: keyExpression, value: valueID})
+			typed.entries = append(typed.entries, typedNodeMapEntry{replace: entry.Replace, key: key, keySpan: entry.KeySpan, keyExpression: keyExpression, value: valueID})
 
 			continue
 		}
@@ -155,7 +155,7 @@ func typePrimitiveMapExpression(unit *typedUnit, expression Expr, inferred Resol
 		if !ok {
 			return typedNode{}, false
 		}
-		typed.entries = append(typed.entries, typedNodeMapEntry{key: key, keySpan: entry.KeySpan, keyExpression: keyExpression, value: valueID})
+		typed.entries = append(typed.entries, typedNodeMapEntry{replace: entry.Replace, key: key, keySpan: entry.KeySpan, keyExpression: keyExpression, value: valueID})
 	}
 
 	return typed, true
@@ -365,7 +365,7 @@ func typeRuntimeIndexAccess(unit *typedUnit, expression Expr, inferred ResolvedT
 	if err != nil {
 		return typedNode{}, false
 	}
-	indexType, indexKnown, err := staticIndexExprTypeWithConstant(resolvedBaseType, resolvedKeyType, context.types, keyAnalysis.Facts.ConstantString, keyAnalysisKnown && keyAnalysis.Facts.ConstantStringKnown)
+	indexType, indexKnown, err := selectionType(resolvedBaseType, resolvedKeyType, context.types, keyAnalysis.Facts.ConstantString, keyAnalysisKnown && keyAnalysis.Facts.ConstantStringKnown, node.Optional, hasOptionalSelector(node.Base))
 	if err != nil || !indexKnown {
 		return typedNode{}, false
 	}
@@ -381,7 +381,11 @@ func typeRuntimeIndexAccess(unit *typedUnit, expression Expr, inferred ResolvedT
 		return typedNode{}, false
 	}
 
-	return typedNode{kind: typedExpressionIndexAccess, span: node.Span, left: childRef(baseID), right: childRef(keyID)}, true
+	optionalField := false
+	if keyAnalysisKnown && keyAnalysis.Facts.ConstantStringKnown {
+		_, _, _, optionalField = staticField(resolvedBaseType, keyAnalysis.Facts.ConstantString, context.types, make(map[string]bool))
+	}
+	return typedNode{kind: typedExpressionIndexAccess, span: node.Span, left: childRef(baseID), right: childRef(keyID), optional: node.Optional, optionalField: optionalField, chain: hasOptionalSelector(node.Base)}, true
 }
 
 func typeBooleanSubexpression(unit *typedUnit, expression Expr, contexts ...typedEvaluationContext) (ExprID, bool) {

@@ -139,7 +139,7 @@ func registerRuntimeBundleCRDSchemas(ctx context.Context, bundle *RuntimeBundle,
 // KubernetesのCustomResourceDefinitionのKind名。
 const kindCustomResourceDefinition = "CustomResourceDefinition"
 
-func validateRuntimeBundleCustomResourcesWithCatalog(ctx context.Context, artifacts []RuntimeArtifact, catalog map[customResourceDefinitionKey]crdVersionSchema) (map[customResourceDefinitionKey]struct{}, error) {
+func validateRuntimeBundleCustomResourcesWithCatalog(ctx context.Context, artifacts []RuntimeArtifact, catalog map[customResourceDefinitionKey]crdVersionSchema) (map[customResourceDefinitionKey]crdVersionSchema, error) {
 	schemas := maps.Clone(catalog)
 	if schemas == nil {
 		schemas = make(map[customResourceDefinitionKey]crdVersionSchema)
@@ -222,12 +222,7 @@ func validateRuntimeBundleCustomResourcesWithCatalog(ctx context.Context, artifa
 			return nil, fmt.Errorf("custom resource %s (%s): %w", kind, apiVersion, customResourceRuntimeValidationDiagnostic(artifact.Value, validationErrors, registered.location))
 		}
 	}
-	registeredSchemas := make(map[customResourceDefinitionKey]struct{}, len(schemas))
-	for key := range schemas {
-		registeredSchemas[key] = struct{}{}
-	}
-
-	return registeredSchemas, nil
+	return schemas, nil
 }
 
 func registerRuntimeCustomResourceDefinition(ctx context.Context, schemas map[customResourceDefinitionKey]crdVersionSchema, value RuntimeValue) error {

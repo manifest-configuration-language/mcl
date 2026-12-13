@@ -1,0 +1,7 @@
+emit 1
+validate descendants by type Int using check
+validate descendants where fn(value) => true using check
+validate descendants by schema Int using check
+validate descendants by type Int minMatches 0 using check
+validate descendants where fn(value) => true minMatches 0 using check
+validate descendants by schema Int minMatches 0 using check

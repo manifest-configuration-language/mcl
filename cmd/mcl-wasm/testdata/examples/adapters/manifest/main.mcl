@@ -1,2 +1,4 @@
+import "std:manifest" as manifest
+
 let resources = manifest.load("fixtures/resources.yaml")
 emit resources

@@ -519,6 +519,10 @@ func collectSchemaFieldOccurrences(expression syntax.Expr, annotation string, pa
 	case *syntax.ForExpr:
 		collectSchemaFieldOccurrences(expression.Iterable, annotation, parentPath, occurrences)
 		collectSchemaFieldOccurrences(expression.Body, annotation, append(slices.Clone(parentPath), "[]"), occurrences)
+	case *syntax.MatchExpr:
+		for _, arm := range expression.Cases {
+			collectSchemaFieldOccurrences(arm.Body, annotation, parentPath, occurrences)
+		}
 	case *syntax.BinaryExpr:
 		collectSchemaFieldOccurrences(expression.Left, annotation, parentPath, occurrences)
 		collectSchemaFieldOccurrences(expression.Right, annotation, parentPath, occurrences)
@@ -598,8 +602,34 @@ func schemaFieldReferenceOccurrences(module syntax.ModuleAST, source string, ann
 		switch expression := expression.(type) {
 		case *syntax.ReferenceExpr:
 			text, span = expression.Name, expression.ExprSpan()
-		case *syntax.OptionalReferenceExpr:
-			text, span = expression.Path, expression.ExprSpan()
+		case *syntax.IndexExpr:
+			key, ok := expression.Key.(*syntax.StringExpr)
+			if !ok {
+				return
+			}
+			keySpan := key.ExprSpan()
+			if keySpan.Start < 0 || keySpan.End > len(source) || source[keySpan.Start:keySpan.End] != key.Value {
+				return
+			}
+			root := expression.Base
+			for {
+				indexExpr, indexed := root.(*syntax.IndexExpr)
+				if !indexed {
+					break
+				}
+				root = indexExpr.Base
+			}
+			if ref, ok := root.(*syntax.ReferenceExpr); ok {
+				name, _, _ := strings.Cut(ref.Name, ".")
+				if index.LocalAt(name, ref.ExprSpan().Start).Found {
+					return
+				}
+			}
+			annotation, path := schemaBindingFromExpression(expression.Base, annotationByBinding, pathByBinding, nil)
+			if annotation != "" {
+				occurrences = append(occurrences, schemaFieldOccurrence{name: key.Value, parentPath: path, annotation: annotation, entry: keySpan})
+			}
+			return
 		default:
 			return
 		}
@@ -679,13 +709,14 @@ func schemaBindingFromExpression(expression syntax.Expr, annotations map[string]
 		}
 
 		return annotations[parts[0]], append(slices.Clone(paths[parts[0]]), parts[1:]...)
-	case *syntax.OptionalReferenceExpr:
-		parts, _ := splitSchemaReference(expression.Path)
-		if len(parts) == 0 {
-			return "", nil
+	case *syntax.IndexExpr:
+		annotation, path := schemaBindingFromExpression(expression.Base, annotations, paths, functionReturns)
+		switch key := expression.Key.(type) {
+		case *syntax.StringExpr:
+			return annotation, append(path, key.Value)
+		case *syntax.IntegerExpr:
+			return annotation, append(path, "[]")
 		}
-
-		return annotations[parts[0]], append(slices.Clone(paths[parts[0]]), parts[1:]...)
 	case *syntax.CallExpr:
 		if callee, ok := expression.Callee.(*syntax.ReferenceExpr); ok {
 			return functionReturns[callee.Name], nil

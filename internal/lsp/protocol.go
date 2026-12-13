@@ -352,6 +352,7 @@ func (s *server) initializeLocked(params *protocol.InitializeParams) *protocol.I
 	if workspace := params.Capabilities.Workspace; workspace != nil {
 		if watchedFiles := workspace.DidChangeWatchedFiles; watchedFiles != nil && watchedFiles.DynamicRegistration != nil {
 			s.canWatchMCLFiles = *watchedFiles.DynamicRegistration
+			s.relativeWatchPatterns = watchedFiles.RelativePatternSupport != nil && *watchedFiles.RelativePatternSupport
 		}
 	}
 	workspaceFolders, _ := params.WorkspaceFolders.Get()
@@ -384,6 +385,9 @@ func (s *server) initializeLocked(params *protocol.InitializeParams) *protocol.I
 				Save:      protocol.Boolean(true),
 			},
 			CompletionProvider:         &protocol.CompletionOptions{TriggerCharacters: []string{"."}},
+			SignatureHelpProvider:      &protocol.SignatureHelpOptions{TriggerCharacters: []string{"(", ",", "="}},
+			HoverProvider:              protocol.Boolean(true),
+			CodeActionProvider:         protocol.Boolean(true),
 			DocumentFormattingProvider: protocol.Boolean(true),
 			DefinitionProvider:         protocol.Boolean(true),
 			ReferencesProvider:         protocol.Boolean(true),
@@ -580,6 +584,8 @@ func (s *server) registerMCLFileWatcher() {
 			{globPatternKey: "**/*.mcl", "kind": 7},
 			{globPatternKey: "mcl.toml", "kind": 7},
 			{globPatternKey: "**/mcl.toml", "kind": 7},
+			{globPatternKey: "mcl.lock", "kind": 7},
+			{globPatternKey: "**/mcl.lock", "kind": 7},
 		}},
 	}}}
 	go func() {

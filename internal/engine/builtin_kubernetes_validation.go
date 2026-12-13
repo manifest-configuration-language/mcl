@@ -12,7 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
-func validateBuiltinKubernetesResource(value RuntimeValue, lifecycle Lifecycle, customSchemas map[customResourceDefinitionKey]struct{}, kubernetesVersion string) error {
+func validateBuiltinKubernetesResource(value RuntimeValue, lifecycle Lifecycle, customSchemas map[customResourceDefinitionKey]crdVersionSchema, kubernetesVersion string) error {
 	value = runtimeMapContents(value)
 	if value.Kind() != Map {
 		return nil

@@ -46,7 +46,6 @@ func (compatibility typeCompatibility) isDefinitelyIncompatible() bool {
 }
 
 type TypeAnalysisFacts struct {
-	Replacement                *ResolvedType
 	Fields                     map[string]TypeAnalysisFacts
 	Elements                   []TypeAnalysisFacts
 	ConstantString             string
@@ -82,9 +81,10 @@ type FunctionInference struct {
 
 // TypeAnalysisContextは型解析中に共有するSchemaと型スコープを管理します。
 type TypeAnalysisContext struct {
-	mu      sync.RWMutex
-	schemas map[SchemaID]*jsonschema.Schema
-	scopes  map[TypeScopeID]map[string]ResolvedType
+	constraints map[string]domainConstraint
+	mu          sync.RWMutex
+	schemas     map[SchemaID]*jsonschema.Schema
+	scopes      map[TypeScopeID]map[string]ResolvedType
 }
 
 func (context *TypeAnalysisContext) registerSchema(id SchemaID, schema *jsonschema.Schema) {

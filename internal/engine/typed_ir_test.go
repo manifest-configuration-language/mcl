@@ -114,17 +114,19 @@ func TestTypedMapAnyPathCanUseReplaceAtWithRuntimeChecks(t *testing.T) {
 	t.Parallel()
 
 	const source = `import "std:list" as lists
-fn containerWithEmptyArgs(container: Map<String, Any>) -> Map<String, Any> = container with:
-  args: []
-fn deploymentWithEmptyArgs(resource: Map<String, Any>) -> Map<String, Any> = resource with:
-  spec:
-    template:
-      spec:
-        containers: lists.replaceAt(
-          resource.spec.template.spec.containers,
-          0,
-          containerWithEmptyArgs(resource.spec.template.spec.containers[0]),
-        )
+fn containerWithEmptyArgs(container: Map<String, Any>) -> Map<String, Any>:
+  container with:
+    args: []
+fn deploymentWithEmptyArgs(resource: Map<String, Any>) -> Map<String, Any>:
+  resource with:
+    spec:
+      template:
+        spec:
+          containers: lists.replaceAt(
+            resource.spec.template.spec.containers,
+            0,
+            containerWithEmptyArgs(resource.spec.template.spec.containers[0]),
+          )
 let deployments: List<Map<String, Any>> =
   - apiVersion: "apps/v1"
     kind: "Deployment"
@@ -160,9 +162,10 @@ func TestTypedOverlaySupportsOptionalRecordFieldCoalescing(t *testing.T) {
 	const source = `import "./config.mcl" as config
 let defaults =
   ingressController: {}
-fn values(settings: config.Settings) -> Map<String, Any> = defaults with:
-  ingressController:
-    loadBalancerIP: settings.ingressLoadBalancerIP ?? ""
+fn values(settings: config.Settings) -> Map<String, Any>:
+  defaults with:
+    ingressController:
+      loadBalancerIP: settings.ingressLoadBalancerIP ?? ""
 let settings: config.Settings =
   apiServer: "api.example.test"
 emit values(settings)
@@ -200,7 +203,8 @@ emit values(settings)
 func TestHigherOrderListBuiltinsAcceptAnyWithRuntimeListCheck(t *testing.T) {
 	t.Parallel()
 	const source = `import "std:list" as lists
-fn namedMapper(resource: Map<String, Any>) -> Any = resource.name
+fn namedMapper(resource: Map<String, Any>) -> Any:
+  resource.name
 let resource: Map<String, Any> =
   subjects:
     - name: "alice"
@@ -235,7 +239,7 @@ func TestStringAdditionAcceptsAnyAndChecksAtRuntime(t *testing.T) {
 	t.Parallel()
 	const source = `let app: Map<String, Any> =
   name: "kube-oidc-proxy"
-fn dnsNames(namespace: String) -> List<String> =
+fn dnsNames(namespace: String) -> List<String>:
   - app.name
   - app.name + "." + namespace
 let names = dnsNames("system")
@@ -266,12 +270,13 @@ emit names
 func TestTypedNodeExpressionSupportsMapAnyFunctionReturn(t *testing.T) {
 	t.Parallel()
 	const source = `let appName = "service"
-fn serviceAccount(namespace: String) -> Map<String, Any> = node:
-  apiVersion: "v1"
-  kind: "ServiceAccount"
-  metadata:
-    name: appName
-    namespace: namespace
+fn serviceAccount(namespace: String) -> Map<String, Any>:
+  node:
+    apiVersion: "v1"
+    kind: "ServiceAccount"
+    metadata:
+      name: appName
+      namespace: namespace
 emit serviceAccount("system")
 `
 	module, err := ParseAST(source)
@@ -285,7 +290,7 @@ emit serviceAccount("system")
 
 func TestTypedListExpressionSupportsMapAnyFunctionReturn(t *testing.T) {
 	t.Parallel()
-	const source = `fn resources(namespace: String) -> List<Map<String, Any>> =
+	const source = `fn resources(namespace: String) -> List<Map<String, Any>>:
   -
     apiVersion: "v1"
     kind: "ServiceAccount"
@@ -317,7 +322,7 @@ func TestConditionalListUsesOptionalBooleanFallbackInMapAny(t *testing.T) {
 	t.Parallel()
 	const source = `type Settings =
   hddIsDefault?: Bool
-fn classes(settings: Settings, enabled: Bool) -> List<Map<String, Any>> =
+fn classes(settings: Settings, enabled: Bool) -> List<Map<String, Any>>:
   if enabled:
     -
       name: "hdd"
@@ -344,15 +349,17 @@ emit classes(settings, true)
 func TestNestedMapAnyOverlayAndListMap(t *testing.T) {
 	t.Parallel()
 	const source = `import "std:list" as lists
-fn withSubjectNamespace(subject: Map<String, Any>) -> Map<String, Any> = subject with:
-  namespace: "system"
-fn serviceAccountSubject(subject: Map<String, Any>) -> Map<String, Any> =
+fn withSubjectNamespace(subject: Map<String, Any>) -> Map<String, Any>:
+  subject with:
+    namespace: "system"
+fn serviceAccountSubject(subject: Map<String, Any>) -> Map<String, Any>:
   if subject.kind == "ServiceAccount":
     withSubjectNamespace(subject)
   else:
     subject
-fn withSubjectNamespaces(resource: Map<String, Any>) -> Map<String, Any> = resource with:
-  subjects: lists.map(resource.subjects, serviceAccountSubject)
+fn withSubjectNamespaces(resource: Map<String, Any>) -> Map<String, Any>:
+  resource with:
+    subjects: lists.map(resource.subjects, serviceAccountSubject)
 let binding: Map<String, Any> =
   subjects:
     - kind: "ServiceAccount"
@@ -408,7 +415,8 @@ emit result
 
 func TestTypedFunctionRejectsBareAnyForMapReturn(t *testing.T) {
 	t.Parallel()
-	const source = `fn invalid(value: Any) -> Map<String, Any> = value
+	const source = `fn invalid(value: Any) -> Map<String, Any>:
+  value
 let result = invalid(1)
 emit result
 `
@@ -425,7 +433,7 @@ emit result
 func TestTypePrimitiveMapWithConstantDynamicKeys(t *testing.T) {
 	t.Parallel()
 
-	const source = "let value =\n  key(\"a\" + \"pi\"): \"first\"\n  key(\"\" + \"worker\"): \"second\"\n"
+	const source = "let value =\n  [\"a\" + \"pi\"]: \"first\"\n  [\"\" + \"worker\"]: \"second\"\n"
 	module, err := ParseAST(source)
 	if err != nil {
 		t.Fatal(err)
@@ -505,11 +513,12 @@ let config: NodeConfig = node:
     name: "default"
   nodeSelector: {}
   tolerations: []
-fn newNodeConfig() -> NodeConfig = node:
-  metadata:
-    name: "default"
-  nodeSelector: {}
-  tolerations: []
+fn newNodeConfig() -> NodeConfig:
+  node:
+    metadata:
+      name: "default"
+    nodeSelector: {}
+    tolerations: []
 emit config
 emit newNodeConfig()
 `
@@ -720,8 +729,8 @@ func TestTypePrimitiveMapWithDynamicKeysFallbackBoundaries(t *testing.T) {
 		name   string
 		source string
 	}{
-		{name: "runtime key", source: "let value =\n  key(name): \"api\"\n"},
-		{name: "heterogeneous values", source: "let value =\n  key(\"name\"): \"api\"\n  key(\"port\"): 8080\n"},
+		{name: "runtime key", source: "let value =\n  [name]: \"api\"\n"},
+		{name: "heterogeneous values", source: "let value =\n  [\"na\" + \"me\"]: \"api\"\n  [\"po\" + \"rt\"]: 8080\n"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -745,7 +754,7 @@ func TestTypePrimitiveMapWithDynamicKeysFallbackBoundaries(t *testing.T) {
 func TestTypePrimitiveMapWithConstantDynamicKeyPreservesDuplicateDiagnostic(t *testing.T) {
 	t.Parallel()
 
-	_, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: "main.mcl", Source: new("let value =\n  key(\"name\"): \"api\"\n  name: \"worker\"\nemit value\n")}})
+	_, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: "main.mcl", Source: new("let value =\n  [\"na\" + \"me\"]: \"api\"\n  name: \"worker\"\nemit value\n")}})
 	if err == nil || !strings.Contains(err.Error(), `duplicate key "name" after dynamic key evaluation`) {
 		t.Fatalf("Evaluate() error = %v, want duplicate dynamic key diagnostic", err)
 	}

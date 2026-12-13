@@ -227,7 +227,7 @@ func (lexer *sourceLexer) nextLineToken() (sourceToken, bool, error) {
 			return sourceToken{}, false, err
 		}
 		if lexeme.kind == sourceLexemeLiteral && strings.HasPrefix(lexer.source[lexeme.start:lexeme.end], `"""`) {
-			value, literalEnd, triviaOffset, triviaText, err := lexer.readMultilineLiteral(lexeme.start)
+			value, literalEnd, err := lexer.readMultilineLiteral(lexeme.start)
 			if err != nil {
 				return sourceToken{}, false, err
 			}
@@ -235,13 +235,7 @@ func (lexer *sourceLexer) nextLineToken() (sourceToken, bool, error) {
 			lexer.offset = literalEnd
 			lexer.lineCodeEnd = literalEnd
 			lexer.lineLiterals = append(lexer.lineLiterals, sourceLiteralToken{value: value, span: SourceSpan{Start: lexeme.start, End: literalEnd}})
-			if triviaOffset >= 0 {
-				lexer.lineCommentOffset, lexer.lineComment = triviaOffset, triviaText
-				lexer.lineCodeEnd = triviaOffset
-				for lexer.lineCodeEnd > lexer.lineContentStart && lexer.source[lexer.lineCodeEnd-1] == ' ' {
-					lexer.lineCodeEnd--
-				}
-			}
+
 		}
 		lexer.updateLineParenthesisDepth(lexeme)
 
@@ -437,83 +431,32 @@ func (lexer *sourceLexer) scanNumber() {
 	}
 }
 
-func (lexer *sourceLexer) readMultilineLiteral(start int) (string, int, int, string, error) {
-	lineEnd := lexer.physicalLineEnd(start)
-	prefix := lexer.source[lexer.lineStart:start]
-	if strings.ContainsRune(prefix, '\t') {
-		return "", 0, -1, "", fmt.Errorf("line %d: tabs are not allowed", lexer.lineNumber)
-	}
+// The string token stops at the closing triple quote, not at the line
+// boundary. Delimiters and comments after it are ordinary tokens.
+func (lexer *sourceLexer) readMultilineLiteral(start int) (string, int, error) {
 	afterOpen := start + 3
-	openingEnd := lineEnd
-	if openingEnd > start && lexer.source[openingEnd-1] == '\r' {
-		openingEnd--
-	}
-	if closeRel := strings.Index(lexer.source[afterOpen:openingEnd], `"""`); closeRel >= 0 {
+	lineEnd := lexer.physicalLineEnd(start)
+	if closeRel := strings.Index(lexer.source[afterOpen:lineEnd], `"""`); closeRel >= 0 {
 		closeStart := afterOpen + closeRel
-		closeEnd := closeStart + 3
-		lineContentEnd := openingEnd
-		after := lexer.source[closeEnd:lineContentEnd]
-		if strings.ContainsRune(after, '\t') {
-			return "", 0, -1, "", fmt.Errorf("line %d: tabs are not allowed", lexer.lineNumber)
-		}
-		suffix, trivia, triviaRel := splitSourceComment(after)
-		end := closeEnd + len(suffix)
-		triviaOffset := -1
-		if triviaRel >= 0 {
-			triviaOffset = closeEnd + triviaRel
-		}
-
-		return multilineStringContent(lexer.source[afterOpen:closeStart]), end, triviaOffset, trivia, nil
+		return multilineStringContent(lexer.source[afterOpen:closeStart]), closeStart + 3, nil
 	}
-	if strings.TrimSpace(lexer.source[afterOpen:openingEnd]) != "" {
-		return "", 0, -1, "", fmt.Errorf("line %d: multiline string content must start on the next line", lexer.lineNumber)
+	if strings.TrimSpace(lexer.source[afterOpen:lineEnd]) != "" {
+		return "", 0, fmt.Errorf("line %d: multiline string content must start on the next line", lexer.lineNumber)
 	}
-	contentStart := lineEnd
-	if contentStart < len(lexer.source) && lexer.source[contentStart] == '\n' {
-		contentStart++
-	}
-	if contentStart == lineEnd {
-		return "", 0, -1, "", fmt.Errorf("line %d: unterminated multiline string", lexer.lineNumber)
-	}
-	lineEnding := "\n"
-	if lineEnd > start && lexer.source[lineEnd-1] == '\r' {
-		lineEnding = "\r\n"
-	}
-	candidateStart := contentStart
-	for candidateStart <= len(lexer.source) {
-		candidateEnd := lexer.physicalLineEnd(candidateStart)
-		candidateContentEnd := candidateEnd
-		if candidateContentEnd > candidateStart && lexer.source[candidateContentEnd-1] == '\r' {
-			candidateContentEnd--
-		}
-		candidate := lexer.source[candidateStart:candidateContentEnd]
-		if closeRel := strings.Index(candidate, `"""`); closeRel >= 0 && strings.TrimSpace(candidate[:closeRel]) == "" {
-			closeStart := candidateStart + closeRel
-			before, after := candidate[:closeRel], candidate[closeRel+3:]
-			if strings.ContainsRune(before, '\t') || strings.ContainsRune(after, '\t') {
-				return "", 0, -1, "", fmt.Errorf("line %d: tabs are not allowed", lexer.lineNumber+strings.Count(lexer.source[start:candidateStart], "\n"))
+	for lineEnd < len(lexer.source) {
+		lineStart := lineEnd + 1
+		lineEnd = lexer.physicalLineEnd(lineStart)
+		line := lexer.source[lineStart:lineEnd]
+		if offset := strings.Index(line, `"""`); offset >= 0 && strings.TrimSpace(line[:offset]) == "" {
+			if strings.ContainsRune(line[:offset], '\t') {
+				return "", 0, fmt.Errorf("line %d: tabs are not allowed", lexer.lineNumber+strings.Count(lexer.source[start:lineStart], "\n"))
 			}
-			suffix, trivia, triviaRel := splitSourceComment(after)
-			end := closeStart + 3 + len(suffix)
-			triviaOffset := -1
-			if triviaRel >= 0 {
-				triviaOffset = closeStart + 3 + triviaRel
-			}
-			content := strings.TrimSuffix(lexer.source[contentStart:candidateStart], "\n")
-			value := multilineStringContent(lineEnding + content + "\n" + before)
-			lexer.lineNumber += strings.Count(lexer.source[start:end], "\n")
-			lexer.offset = end
-			lexer.lineCodeEnd = end
-
-			return value, end, triviaOffset, trivia, nil
+			closeStart := lineStart + offset
+			lexer.lineNumber += strings.Count(lexer.source[start:closeStart], "\n")
+			return multilineStringContent(lexer.source[afterOpen:closeStart]), closeStart + 3, nil
 		}
-		if candidateEnd >= len(lexer.source) {
-			break
-		}
-		candidateStart = candidateEnd + 1
 	}
-
-	return "", 0, -1, "", fmt.Errorf("line %d: unterminated multiline string", lexer.lineNumber)
+	return "", 0, fmt.Errorf("line %d: unterminated multiline string", lexer.lineNumber)
 }
 
 func (lexer *sourceLexer) physicalLineEnd(offset int) int {
@@ -534,41 +477,6 @@ func (lexer *sourceLexer) finishLine() {
 		lexer.offset = len(lexer.source) + 1
 	}
 	lexer.lineActive = false
-}
-
-func splitSourceComment(line string) (string, string, int) {
-	commentOffset := sourceCommentOffset(line, 0, len(line))
-	if commentOffset < 0 {
-		return line, "", -1
-	}
-
-	return strings.TrimRight(line[:commentOffset], " "), line[commentOffset:], commentOffset
-}
-
-func sourceCommentOffset(source string, start, end int) int {
-	quoted := false
-	escaped := false
-	for index := start; index < end; index++ {
-		char := source[index]
-		if quoted {
-			if escaped {
-				escaped = false
-			} else if char == '\\' {
-				escaped = true
-			} else if char == '"' {
-				quoted = false
-			}
-
-			continue
-		}
-		if char == '"' {
-			quoted = true
-		} else if char == '#' && (index == start || source[index-1] == ' ') {
-			return index
-		}
-	}
-
-	return -1
 }
 
 func isSourceIdentifierStart(char byte) bool {

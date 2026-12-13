@@ -1,10 +1,8 @@
 package syntax
 
 import (
-	"errors"
 	"fmt"
 	"sort"
-	"strconv"
 )
 
 type pairSourceTokens struct {
@@ -16,7 +14,7 @@ type pairSourceTokens struct {
 
 func (p *Parser) scanPairSourceTokens(bounds SourceSpan) pairSourceTokens {
 	cursor := p.sourceSpanLexemeCursor(bounds)
-	parenDepth, bracketDepth := 0, 0
+	parenDepth, bracketDepth, braceDepth := 0, 0, 0
 	pair := pairSourceTokens{}
 	for {
 		token, ok := cursor.next()
@@ -46,8 +44,12 @@ func (p *Parser) scanPairSourceTokens(bounds SourceSpan) pairSourceTokens {
 			if bracketDepth > 0 {
 				bracketDepth--
 			}
+		case "{":
+			braceDepth++
+		case "}":
+			braceDepth--
 		case ":":
-			if parenDepth == 0 && bracketDepth == 0 {
+			if parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
 				pair.separator = token.span
 				pair.found = true
 
@@ -60,31 +62,25 @@ func (p *Parser) scanPairSourceTokens(bounds SourceSpan) pairSourceTokens {
 	return pair
 }
 
-func (p *Parser) hasPairSourceSpan(span SourceSpan) bool {
-	return p.scanPairSourceTokens(span).found
-}
-
 func (p *Parser) collectionEntryHeader(bounds SourceSpan) (collectionEntryHeader, bool, error) {
-	keySpan, valueSpan, keyTokens, ok := p.collectionEntryHeaderTokens(bounds)
+	keySpan, valueSpan, _, ok := p.collectionEntryHeaderTokens(bounds)
 	if !ok {
 		return collectionEntryHeader{}, false, nil
 	}
-	keyExpr, dynamic, err := p.parseDynamicKeyTokens(keySpan, keyTokens)
+	source, err := p.expressionSourceForSpan(keySpan)
 	if err != nil {
 		return collectionEntryHeader{}, true, err
 	}
-	header := collectionEntryHeader{
-		keyExpr: keyExpr,
-		keySpan: keySpan,
-		value:   valueSpan,
-		dynamic: dynamic,
+	source = source.withChunkStarts()
+	parser := expressionParser{source: source, cursor: expressionSourceCursor{source: source}, end: source.Len()}
+	entry, err := parser.parseMapKey()
+	if err != nil {
+		return collectionEntryHeader{}, true, err
 	}
-	if !dynamic {
-		header.key, err = p.parseKeySourceTokens(keySpan, keyTokens)
-		if err != nil {
-			return collectionEntryHeader{}, true, err
-		}
+	if _, more := parser.peek(0); more {
+		return collectionEntryHeader{}, true, fmt.Errorf("invalid key %q", p.source[keySpan.Start:keySpan.End])
 	}
+	header := collectionEntryHeader{keyExpr: entry.KeyExpr, keySpan: keySpan, value: valueSpan, dynamic: entry.KeyExpr != nil, key: entry.Key}
 
 	return header, true, nil
 }
@@ -183,83 +179,4 @@ func (p *Parser) sourceLineLexemes(lineToken sourceToken) ([]sourceToken, int, b
 	}
 
 	return lexemes, lineToken.span.End, true
-}
-
-func (p *Parser) parseKeySourceTokens(keySpan SourceSpan, tokens []sourceToken) (string, error) {
-	var first sourceToken
-	hasFirst := len(tokens) != 0
-	if hasFirst {
-		first = tokens[0]
-	}
-	keySource := p.source[keySpan.Start:keySpan.End]
-	if hasFirst && first.span.Start == keySpan.Start && keySource[0] == '\'' {
-		return "", errors.New("single-quoted strings are not allowed")
-	}
-	if hasFirst && first.lexeme.kind == sourceLexemeLiteral && first.span.Start == keySpan.Start && keySource[0] == '"' {
-		key, err := strconv.Unquote(keySource)
-		if err != nil {
-			return "", fmt.Errorf("invalid key: %w", err)
-		}
-
-		return key, nil
-	}
-	if !hasFirst || first.lexeme.kind != sourceLexemeIdentifier || first.span.Start != keySpan.Start || first.span.End != keySpan.End || !identifier(keySource) {
-		return "", fmt.Errorf("invalid key %q", keySource)
-	}
-
-	return keySource, nil
-}
-
-func (p *Parser) parseDynamicKeyTokens(keySpan SourceSpan, tokens []sourceToken) (Expr, bool, error) {
-	index := 0
-	next := func() (sourceToken, bool) {
-		if index >= len(tokens) {
-			return sourceToken{}, false
-		}
-		token := tokens[index]
-		index++
-
-		return token, true
-	}
-	keyToken, hasKey := next()
-	openToken, hasOpen := next()
-	if !hasKey || !hasOpen {
-		return nil, false, nil
-	}
-	if keyToken.lexeme.kind != sourceLexemeIdentifier || openToken.lexeme.kind != sourceLexemeSymbol || p.sourceTokenLexemeText(keyToken) != "key" || p.sourceTokenLexemeText(openToken) != "(" || keyToken.span.Start != keySpan.Start {
-		return nil, false, nil
-	}
-	depth := 1
-	var closeToken sourceToken
-findClose:
-	for {
-		token, ok := next()
-		if !ok {
-			break
-		}
-		if token.lexeme.kind != sourceLexemeSymbol {
-			continue
-		}
-		switch p.sourceTokenLexemeText(token) {
-		case "(":
-			depth++
-		case ")":
-			depth--
-			if depth == 0 {
-				closeToken = token
-
-				break findClose
-			}
-		}
-	}
-	if closeToken.lexeme.end == 0 || closeToken.span.End != keySpan.End {
-		return nil, true, errors.New("dynamic key must use key(expression)")
-	}
-	expressionSpan := p.trimSourceSpan(SourceSpan{Start: openToken.span.End, End: closeToken.span.Start})
-	expression, err := p.parseExpressionSourceSpan(expressionSpan)
-	if err != nil {
-		return nil, true, err
-	}
-
-	return expression, true, nil
 }

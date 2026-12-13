@@ -407,13 +407,13 @@ let options =
   apiVersions: []
 let rendered = helm.render("./chart", options)
 
-fn lifecycleURL(mode: String) -> String =
+fn lifecycleURL(mode: String) -> String:
   if mode == "lifecycle":
     "` + server.URL + `/delete-only.yaml"
   else:
     "` + server.URL + `/create-only.yaml"
 
-fn manifestURL(mode: String) -> String =
+fn manifestURL(mode: String) -> String:
   if mode == "install":
     "` + server.URL + `/create-only.yaml"
   else:

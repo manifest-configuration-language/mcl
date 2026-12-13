@@ -9,6 +9,7 @@ import (
 
 // ResolvedType is a type expression after names and schema references are resolved.
 type ResolvedType struct {
+	ConstraintIDs        []string
 	Span                 syntax.SourceSpan
 	Name                 string
 	StringLiteral        string
@@ -57,6 +58,7 @@ type TypeField struct {
 func Clone(typeExpression ResolvedType) ResolvedType {
 	typeExpression.TypeParameters = slices.Clone(typeExpression.TypeParameters)
 	typeExpression.ListMapKeys = slices.Clone(typeExpression.ListMapKeys)
+	typeExpression.ConstraintIDs = slices.Clone(typeExpression.ConstraintIDs)
 	typeExpression.PatchStrategy = slices.Clone(typeExpression.PatchStrategy)
 	typeExpression.Arguments = cloneTypes(typeExpression.Arguments)
 	typeExpression.Options = cloneTypes(typeExpression.Options)
@@ -79,7 +81,7 @@ func Clone(typeExpression ResolvedType) ResolvedType {
 // Source spans are intentionally excluded because they describe occurrences,
 // not the type represented by those occurrences.
 func Equal(left, right ResolvedType) bool {
-	if left.Name != right.Name || left.StringLiteral != right.StringLiteral || left.StringLiteralKnown != right.StringLiteralKnown || left.SchemaPath != right.SchemaPath || left.SchemaID != right.SchemaID || left.ScopeID != right.ScopeID || left.Optional != right.Optional || left.OpenRecord != right.OpenRecord || len(left.TypeParameters) != len(right.TypeParameters) || len(left.Arguments) != len(right.Arguments) || len(left.Fields) != len(right.Fields) || len(left.Options) != len(right.Options) || len(left.Parameters) != len(right.Parameters) || (left.ReturnType == nil) != (right.ReturnType == nil) || (left.AdditionalProperties == nil) != (right.AdditionalProperties == nil) || (left.Element == nil) != (right.Element == nil) {
+	if !slices.Equal(left.ConstraintIDs, right.ConstraintIDs) || left.Name != right.Name || left.StringLiteral != right.StringLiteral || left.StringLiteralKnown != right.StringLiteralKnown || left.SchemaPath != right.SchemaPath || left.SchemaID != right.SchemaID || left.ScopeID != right.ScopeID || left.Optional != right.Optional || left.OpenRecord != right.OpenRecord || len(left.TypeParameters) != len(right.TypeParameters) || len(left.Arguments) != len(right.Arguments) || len(left.Fields) != len(right.Fields) || len(left.Options) != len(right.Options) || len(left.Parameters) != len(right.Parameters) || (left.ReturnType == nil) != (right.ReturnType == nil) || (left.AdditionalProperties == nil) != (right.AdditionalProperties == nil) || (left.Element == nil) != (right.Element == nil) {
 		return false
 	}
 	for index, parameter := range left.TypeParameters {

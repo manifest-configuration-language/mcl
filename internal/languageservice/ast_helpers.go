@@ -69,6 +69,7 @@ func QualifiedTypeReferences(module syntax.ModuleAST) []QualifiedReference {
 			}
 		case *syntax.ValidateStatement:
 			visitPointer(declaration.QueryType)
+			visitPointer(declaration.QuerySchema)
 		}
 	}
 
@@ -129,7 +130,7 @@ func NamedArgumentReferences(index *SemanticIndex) []NamedArgumentReference {
 				continue
 			}
 			for _, parameter := range function.Function.Parameters {
-				if parameter.Name == name {
+				if parameter.Default != nil && parameter.Name == name {
 					references = append(references, NamedArgumentReference{Name: name, Span: call.ArgumentNameSpans[argumentIndex], Declaration: parameter.Span})
 
 					break
@@ -143,30 +144,26 @@ func NamedArgumentReferences(index *SemanticIndex) []NamedArgumentReference {
 
 func QualifiedSourceReferences(module syntax.ModuleAST) []QualifiedReference {
 	var result []QualifiedReference
+	for _, node := range module.Nodes {
+		if decl, ok := node.(*syntax.TypeDeclaration); ok {
+			if alias, member, qualified := strings.Cut(decl.Constraint, "."); qualified {
+				span := decl.ConstraintSpan
+				span.Start += len(alias) + 1
+				result = append(result, QualifiedReference{Alias: alias, Member: member, Span: span})
+			}
+		}
+	}
 	VisitModuleExpressions(module, func(expression syntax.Expr) {
-		var text string
-		var span syntax.SourceSpan
-		switch expression := expression.(type) {
-		case *syntax.ReferenceExpr:
-			text, span = expression.Name, expression.ExprSpan()
-		case *syntax.OptionalReferenceExpr:
-			text, span = expression.Path, expression.ExprSpan()
-		default:
+		reference, ok := expression.(*syntax.ReferenceExpr)
+		if !ok {
 			return
 		}
-		parts := strings.FieldsFunc(text, func(r rune) bool { return r == '.' || r == '?' })
-		if len(parts) < 2 || span.End-span.Start < len(text) {
-			return
-		}
-		separator := strings.Index(text, "?.")
-		separatorSize := 2
-		if separator < 0 {
-			separator = strings.IndexByte(text, '.')
-			separatorSize = 1
-		}
-		memberOffset := separator + separatorSize
-		if separator >= 0 && strings.HasPrefix(text[memberOffset:], parts[1]) {
-			result = append(result, QualifiedReference{Alias: parts[0], Member: parts[1], Span: syntax.SourceSpan{Start: span.Start + memberOffset, End: span.Start + memberOffset + len(parts[1])}})
+		text, span := reference.Name, reference.ExprSpan()
+		alias, path, qualified := strings.Cut(text, ".")
+		member, _, _ := strings.Cut(path, ".")
+		if qualified && member != "" && span.End-span.Start >= len(text) {
+			start := span.Start + len(alias) + 1
+			result = append(result, QualifiedReference{Alias: alias, Member: member, Span: syntax.SourceSpan{Start: start, End: start + len(member)}})
 		}
 	})
 
@@ -205,6 +202,9 @@ func SourceReferences(module syntax.ModuleAST) []SourceReference {
 	for _, node := range module.Nodes {
 		switch declaration := node.(type) {
 		case *syntax.TypeDeclaration:
+			if declaration.Constraint != "" {
+				references = append(references, SourceReference{Name: strings.SplitN(declaration.Constraint, ".", 2)[0], Span: declaration.ConstraintSpan})
+			}
 			if declaration.TypeSpec != nil {
 				collectType(*declaration.TypeSpec)
 			}
@@ -287,15 +287,7 @@ func CollectExprSourceReferences(expression syntax.Expr, references *[]SourceRef
 		if IsMCLIdentifier(name) && span.End-span.Start >= len(name) {
 			*references = append(*references, SourceReference{Name: name, Span: span})
 		}
-	case *syntax.OptionalReferenceExpr:
-		name := expression.Path
-		if index := strings.IndexAny(name, ".?"); index >= 0 {
-			name = name[:index]
-		}
-		span := expression.ExprSpan()
-		if IsMCLIdentifier(name) && span.End-span.Start >= len(name) {
-			*references = append(*references, SourceReference{Name: name, Span: span})
-		}
+
 	}
 }
 

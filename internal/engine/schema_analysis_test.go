@@ -93,7 +93,8 @@ import "./types.mcl" as types
 type LocalConfig = types.Config
 type Host = { power: types.Power, config: LocalConfig }
 
-fn powerOf(host: Host) -> Any = host.power
+fn powerOf(host: Host) -> Any:
+  host.power
 
 let hosts: List<Host> =
   - power:
@@ -122,7 +123,8 @@ export type Callback = Function<Payload, String>
 	}
 	const source = `import "./callbacks.mcl" as callbacks
 
-fn consume(callback: callbacks.Callback) -> String = "ok"
+fn consume(callback: callbacks.Callback) -> String:
+  "ok"
 let result = consume(fn(payload) => payload.name)
 `
 	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: "main.mcl", FS: files, Source: new(source)}}); err != nil {

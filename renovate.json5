@@ -3,6 +3,13 @@
   extends: ["github>manifest-configuration-language/renovate-config"],
   packageRules: [
     {
+      description: "Binaryen publishes version_N tags but mise uses bare integers",
+      matchManagers: ["mise"],
+      matchDepNames: ["aqua:WebAssembly/binaryen"],
+      extractVersion: "^version_(?<version>[0-9]+)$",
+      versioning: "regex:^(?<major>[0-9]+)$",
+    },
+    {
       description: "Pin k8s.io/kube-openapi to the structured-merge-diff/v6 compatible revision in go.mod replace",
       matchPackageNames: ["k8s.io/kube-openapi"],
       enabled: false,

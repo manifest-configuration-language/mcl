@@ -13,15 +13,18 @@ import (
 
 // RuntimeValueは解決済みの値と未評価の型付き式を分離して保持します。Valueにはruntime scalarと実行時metadataを格納し、Map/Listの子要素と未評価式はこの構造体に保持します。
 type RuntimeValue struct {
-	Value         runtimeValueData
-	Deferred      *typedContinuation
-	Lambda        *typedLambda
-	Rule          *RuntimeRule
-	RuleResult    *runtimeRuleResult
-	ModuleContext *ModuleContext
-	List          []RuntimeValue
-	Map           []RuntimeEntry
-	Base          *RuntimeValue
+	constraintContext *TypeAnalysisContext
+	pendingBoundary   bool
+	shortCircuited    bool
+	Value             runtimeValueData
+	Deferred          *typedContinuation
+	Lambda            *typedLambda
+	Rule              *RuntimeRule
+	RuleResult        *runtimeRuleResult
+	ModuleContext     *ModuleContext
+	List              []RuntimeValue
+	Map               []RuntimeEntry
+	Base              *RuntimeValue
 }
 
 type runtimeValueData struct {
@@ -159,10 +162,13 @@ type typedUnaryContinuation struct {
 }
 
 type typedIndexContinuation struct {
-	Base       RuntimeValue
-	Key        RuntimeValue
-	SourcePath string
-	Span       SourceSpan
+	Optional, OptionalField, Chain bool
+	KeyExpression                  typedExpressionRef
+	Frame                          *runtimeFrame
+	Base                           RuntimeValue
+	Key                            RuntimeValue
+	SourcePath                     string
+	Span                           SourceSpan
 }
 
 func removeRuntimePath(value RuntimeValue, parts []string) (RuntimeValue, error) {
@@ -211,6 +217,7 @@ type typedForContinuation struct {
 }
 
 type typedOverlayContinuation struct {
+	Kubernetes bool
 	Base       RuntimeValue
 	Patch      RuntimeValue
 	SourcePath string
@@ -219,7 +226,7 @@ type typedOverlayContinuation struct {
 
 type typedRemovalContinuation struct {
 	Value      RuntimeValue
-	Paths      []string
+	Paths      [][]string
 	SourcePath string
 	Span       SourceSpan
 }
@@ -233,6 +240,7 @@ type typedBinaryContinuation struct {
 }
 
 type typedConditionalContinuation struct {
+	Match      typedExpressionRef
 	Condition  RuntimeValue
 	ThenBranch typedExpressionRef
 	ElseBranch typedExpressionRef
@@ -590,6 +598,7 @@ func (state *runtimeValueCloneState) clone(value RuntimeValue) RuntimeValue {
 				index := *deferred.Index
 				index.Base = state.clone(index.Base)
 				index.Key = state.clone(index.Key)
+				index.Frame = state.cloneFrame(index.Frame)
 				deferred.Index = &index
 			}
 			if deferred.For != nil {
@@ -721,6 +730,8 @@ func (state *runtimeValueCloneState) cloneRule(source *RuntimeRule) *RuntimeRule
 }
 
 type RuntimeEntry struct {
+	constraintCapture  string
+	Replace            bool
 	Key                string
 	KeyExpression      *typedExpressionRef
 	KeyFrame           *runtimeFrame
@@ -766,6 +777,7 @@ type RuntimeValidation struct {
 
 // EvaluationSessionは再帰評価、値生成、Node参照解決で共有する実行制御状態を保持します。
 type EvaluationSession struct {
+	protectedRule    bool
 	Budget           *functionBudget
 	Allocations      *runtimeAllocationBudget
 	NodeIndex        map[*NodeIdentity]runtimeNodeRecord
@@ -924,9 +936,9 @@ func callRuntimeLambda(lambda RuntimeValue, args []RuntimeValue, names []string,
 	for index, name := range definition.Parameters {
 		parameters[index] = FunctionTypeParameter{Name: name, Optional: index < len(definition.Defaults) && definition.Defaults[index].Unit != nil}
 	}
-	ordered, assigned, ok := functionCallRuntimeArguments(parameters, args, names)
-	if !ok {
-		return RuntimeValue{}, errors.New("function call arguments do not match its signature")
+	ordered, assigned, err := functionCallRuntimeArguments(parameters, args, names)
+	if err != nil {
+		return RuntimeValue{}, err
 	}
 	leave, err := state.Budget.enterCall()
 	if err != nil {
@@ -1020,7 +1032,7 @@ func callRuntimeLambda(lambda RuntimeValue, args []RuntimeValue, names []string,
 			parameterType = substituteTypeIfNeeded(parameterType, substitutions)
 			argumentAnalysis, known := inferRuntimeValueStaticType(ordered[index])
 			matches, compatible := staticTypeAssignable(argumentAnalysis.Type, parameterType, lambdaTypes, lambdaAnalysis)
-			if known && compatible && matches {
+			if known && compatible && matches && !hasConstraint(parameterType, lambdaTypes, nil) {
 				continue
 			}
 			if err := checkRuntimeType(ordered[index], parameterType, lambdaTypes, make(map[string]bool), lambdaAnalysis); err != nil {
@@ -1078,41 +1090,24 @@ func callRuntimeLambda(lambda RuntimeValue, args []RuntimeValue, names []string,
 		}
 	}
 
-	return evaluateTypedExpressionRuntime(body, &childState)
-}
-
-func functionCallRuntimeArguments(parameters []FunctionTypeParameter, args []RuntimeValue, names []string) ([]RuntimeValue, []bool, bool) {
-	if len(args) > len(parameters) || len(names) != 0 && len(names) != len(args) {
-		return nil, nil, false
+	result, err := evaluateTypedExpressionRuntime(body, &childState)
+	if err != nil {
+		return RuntimeValue{}, err
 	}
-	ordered := make([]RuntimeValue, len(parameters))
-	assigned := make([]bool, len(parameters))
-	named := len(names) != 0
-	for index, argument := range args {
-		parameterIndex := index
-		if named && names[index] != "" {
-			parameterIndex = slices.IndexFunc(parameters, func(parameter FunctionTypeParameter) bool { return parameter.Name == names[index] })
-			if parameterIndex < 0 {
-				return nil, nil, false
+	if definition.Typing != nil && definition.Typing.ReturnType != nil {
+		expected := substituteTypeIfNeeded(*definition.Typing.ReturnType, substitutions)
+		if hasConstraint(expected, types, nil) {
+			if runtimeValueHasDeferred(result) {
+				result.pendingBoundary = true
+			} else if err := checkRuntimeType(result, expected, types, make(map[string]bool), childState.moduleAnalysis()); err != nil {
+				return RuntimeValue{}, fmt.Errorf("return value: %w", err)
 			}
-		} else if named {
-			for parameterIndex < len(assigned) && assigned[parameterIndex] {
-				parameterIndex++
-			}
-		}
-		if parameterIndex >= len(ordered) || assigned[parameterIndex] {
-			return nil, nil, false
-		}
-		assigned[parameterIndex] = true
-		ordered[parameterIndex] = argument
-	}
-	for index, parameter := range parameters {
-		if !assigned[index] && !parameter.Optional {
-			return nil, nil, false
+			result.Value.Typing = values.CloneTyping(result.Value.Typing)
+			result.constraintContext = childState.moduleAnalysis()
+			result.EnsureTyping().TypeProvenance = append(result.EnsureTyping().TypeProvenance, TypeProvenance{Type: expected, Types: types})
 		}
 	}
-
-	return ordered, assigned, true
+	return result, nil
 }
 
 func evaluateTypedExpressionRuntime(reference typedExpressionRef, state *EvaluationState) (RuntimeValue, error) {

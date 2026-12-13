@@ -90,6 +90,7 @@ func evaluateParameterDeclaration(declaration *LetDeclaration, state *Evaluation
 	if err := checkRuntimeType(value, expected, state.Types, make(map[string]bool), analysis); err != nil {
 		return parameterTypeDiagnostic(declaration, expected, value, parameterSource, hasParameterSource, err)
 	}
+	value.constraintContext = analysis
 	value.EnsureTyping().TypeProvenance = append(value.EnsureTyping().TypeProvenance, TypeProvenance{Type: expected, Types: maps.Clone(state.Types)})
 	state.Environment[declaration.Name] = value
 	state.StaticTypes[declaration.Name] = TypeAnalysis{Type: expected}

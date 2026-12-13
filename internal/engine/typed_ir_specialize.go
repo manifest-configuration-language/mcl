@@ -150,7 +150,7 @@ func specializeNodeType(unit *typedUnit, id ExprID, substitutions map[string]Res
 		}
 		rightNode, _ := unit.nodePtr(node.right.id)
 
-		return specializeIndexType(leftType, rightType, rightNode.analysisFacts, resolved, types)
+		return specializeIndexType(leftType, rightType, rightNode.analysisFacts, resolved, types, node.optional, node.chain)
 	default:
 		for _, child := range []typedNodeChild{node.operand, node.left, node.right, node.condition, node.thenBranch, node.elseBranch, node.callee} {
 			if child.present {
@@ -347,7 +347,7 @@ func specializeSubtreeToUnit(srcUnit *typedUnit, id ExprID, dstUnit *typedUnit, 
 			return 0, ResolvedType{}, errors.New("invalid generic index expression")
 		}
 		rightNode, _ := dstUnit.nodePtr(node.right.id)
-		node.resolvedType, err = specializeIndexType(leftType, rightType, rightNode.analysisFacts, node.resolvedType, types)
+		node.resolvedType, err = specializeIndexType(leftType, rightType, rightNode.analysisFacts, node.resolvedType, types, node.optional, node.chain)
 		if err != nil {
 			return 0, ResolvedType{}, err
 		}
@@ -438,7 +438,7 @@ func specializeConditionalType(conditionType, thenType, elseType, fallback Resol
 	return joinStaticTypes(thenType, elseType), nil
 }
 
-func specializeIndexType(leftType, rightType ResolvedType, rightFacts TypeAnalysisFacts, fallback ResolvedType, types map[string]ResolvedType) (ResolvedType, error) {
+func specializeIndexType(leftType, rightType ResolvedType, rightFacts TypeAnalysisFacts, fallback ResolvedType, types map[string]ResolvedType, optional, chain bool) (ResolvedType, error) {
 	if isLambdaTypeVariable(leftType) || isLambdaTypeVariable(rightType) {
 		return fallback, nil
 	}
@@ -447,7 +447,7 @@ func specializeIndexType(leftType, rightType ResolvedType, rightFacts TypeAnalys
 	if !baseKnown || !keyKnown {
 		return ResolvedType{}, errors.New("cannot infer generic index types")
 	}
-	resultType, known, indexErr := staticIndexExprTypeWithConstant(baseType, keyType, types, rightFacts.ConstantString, rightFacts.ConstantStringKnown)
+	resultType, known, indexErr := selectionType(baseType, keyType, types, rightFacts.ConstantString, rightFacts.ConstantStringKnown, optional, chain)
 	if indexErr != nil || !known {
 		if indexErr != nil {
 			return ResolvedType{}, indexErr
@@ -528,10 +528,6 @@ func specializeTypeAnalysisFacts(facts TypeAnalysisFacts, substitutions map[stri
 		return facts, nil
 	}
 	facts = cloneTypeAnalysisFacts(facts)
-	if facts.Replacement != nil {
-		replacement := substituteTypeIfNeeded(*facts.Replacement, substitutions)
-		facts.Replacement = &replacement
-	}
 	for name, fieldFacts := range facts.Fields {
 		specialized, err := specializeTypeAnalysisFacts(fieldFacts, substitutions, types, false)
 		if err != nil {

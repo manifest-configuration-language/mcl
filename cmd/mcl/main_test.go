@@ -63,12 +63,19 @@ func TestRenderCommandMatchesBundlePhaseOutput(t *testing.T) {
 
 	root := t.TempDir()
 	path := filepath.Join(root, "main.mcl")
-	source := `let resource =
+	source := `import "std:lifecycle" as lifecycle
+let resource =
   apiVersion: "v1"
   kind: "ConfigMap"
   metadata:
     name: "sample"
-let hook = lifecycle.attach(resource, ["before.create"], 2, false, [])
+let options =
+  events:
+    - "before.create"
+  priority: 2
+  wait: false
+  cleanup: []
+let hook = lifecycle.attach(resource, options)
 emit hook
 `
 	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
@@ -248,7 +255,7 @@ func TestFormatCheckAndDenyLintWarnings(t *testing.T) {
 	if err := os.WriteFile(formatPath, []byte("let value =\n    key: \"value\"\nemit value\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := formatCommand([]string{formatPath, "--check"}); err == nil {
+	if err := run(t.Context(), []string{"fmt", formatPath, "--check"}); err == nil {
 		t.Fatal("formatCommand(--check) succeeded for unformatted source")
 	}
 
@@ -271,7 +278,7 @@ func TestFormatWritePreservesFilePermissions(t *testing.T) {
 	if err := os.Chmod(path, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	if err := formatCommand([]string{"-w", path}); err != nil {
+	if err := run(t.Context(), []string{"fmt", "-w", path}); err != nil {
 		t.Fatalf("formatCommand(-w) error = %v", err)
 	}
 	info, err := os.Stat(path)
@@ -362,7 +369,8 @@ func TestCheckBinaryUnionAndCoalesceParity(t *testing.T) {
 	}{
 		{
 			name: "same-binding union and coalesce",
-			source: `fn double(x: Int | Decimal) -> Int | Decimal = x + x
+			source: `fn double(x: Int | Decimal) -> Int | Decimal:
+  x + x
 let fallback: Int = 1 ?? "fallback"
 emit double(2)
 emit fallback
@@ -371,7 +379,8 @@ emit fallback
 		},
 		{
 			name: "independent union operands rejected",
-			source: `fn add(x: Int | Decimal, y: Int | Decimal) -> Int | Decimal = x + y
+			source: `fn add(x: Int | Decimal, y: Int | Decimal) -> Int | Decimal:
+  x + y
 emit add(1, 2.0)
 `,
 			wantErr: true,

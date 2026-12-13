@@ -9,7 +9,8 @@ import (
 func TestEvaluateListSpreadInFunctionBody(t *testing.T) {
 	t.Parallel()
 
-	const source = `fn extend(items: List<Int>) -> List<Int> = [...items, 3]
+	const source = `fn extend(items: List<Int>) -> List<Int>:
+  [...items, 3]
 let values = extend([1, 2])
 emit each values
 `

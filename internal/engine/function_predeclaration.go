@@ -69,7 +69,13 @@ func predeclaredFunctionSignature(declaration *FunctionDeclaration, state *Evalu
 		}
 		signature.Type.ReturnType = &returnType
 	}
+	seenDefault := false
 	for _, parameter := range definition.Parameters {
+		if parameter.Default != nil {
+			seenDefault = true
+		} else if seenDefault {
+			return TypeAnalysis{}, sourceDiagnostic(declaration.SourcePath, parameter.Span, typeDiagnostic(fmt.Errorf("required parameter %q follows a parameter with a default", parameter.Name)))
+		}
 		parameterType, err := resolveTypeFromSyntax(parameter.Type, state)
 		if err != nil {
 			return TypeAnalysis{}, fmt.Errorf("parameter %q: %w", parameter.Name, err)

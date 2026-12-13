@@ -1,5 +1,5 @@
 import { ContextTracker, ExternalTokenizer } from "@lezer/lr";
-import { blankLineStart, dedent, indent } from "./parser.terms.js";
+import { blankLineStart, dedent, indent, Comment, ListMarker, NegativeSign } from "./parser.terms.js";
 
 class IndentLevel {
   constructor(parent, depth) {
@@ -22,21 +22,43 @@ export const trackIndent = new ContextTracker({
 const newline = 10;
 const carriageReturn = 13;
 const space = 32;
-const tab = 9;
+
 const hash = 35;
 
 export const indentation = new ExternalTokenizer((input, stack) => {
   const previous = input.peek(-1);
+  if (input.next === hash && previous === space) {
+    while (input.next !== -1 && input.next !== newline && input.next !== carriageReturn) input.advance();
+    input.acceptToken(Comment);
+    return;
+  }
+  if (input.next === 45) {
+    const next = input.peek(1);
+    if ((next === space || next === newline || next === carriageReturn) && stack.canShift(ListMarker)) {
+      input.advance();
+      input.acceptToken(ListMarker);
+    } else if (next >= 48 && next <= 57 && stack.canShift(NegativeSign)) {
+      input.advance();
+      input.acceptToken(NegativeSign);
+    }
+    return;
+  }
   if (previous !== -1 && previous !== newline && previous !== carriageReturn) return;
 
   let spaces = 0;
-  while (input.next === space || input.next === tab) {
+  while (input.next === space) {
     input.advance();
     spaces += 1;
   }
 
-  if ((input.next === newline || input.next === carriageReturn || input.next === hash) && stack.canShift(blankLineStart)) {
-    input.acceptToken(blankLineStart, -spaces);
+  if (input.next === newline || input.next === carriageReturn || input.next === hash) {
+    const comment = input.next === hash;
+    if (comment) {
+      while (input.next !== -1 && input.next !== newline && input.next !== carriageReturn) input.advance();
+    }
+    if (input.next === carriageReturn) input.advance();
+    if (input.next === newline) input.advance();
+    input.acceptToken(comment ? Comment : blankLineStart);
   } else if (spaces > stack.context.depth) {
     input.acceptToken(indent);
   } else if (spaces < stack.context.depth) {

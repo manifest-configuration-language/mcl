@@ -9,7 +9,7 @@ import (
 func TestForwardFunctionReferenceSupportsNavigationReferencesAndRename(t *testing.T) {
 	t.Parallel()
 
-	const source = "let result = later(3)\nfn later(value: Int) -> Int = value + 1\nemit result\n"
+	const source = "let result = later(3)\nfn later(value: Int) -> Int:\n  value + 1\nemit result\n"
 	files := fstest.MapFS{mainMCLPath: {Data: []byte(source)}}
 	callOffset := strings.Index(source, "later(")
 	position := Position{Line: 0, Character: callOffset}
@@ -38,7 +38,7 @@ func TestForwardFunctionReferenceSupportsNavigationReferencesAndRename(t *testin
 func TestForwardFunctionCompletionIncludesLaterDeclaration(t *testing.T) {
 	t.Parallel()
 
-	const source = "let result = lat\nfn later(value: Int) -> Int = value + 1\n"
+	const source = "let result = lat\nfn later(value: Int) -> Int:\n  value + 1\n"
 	items := CompletionForSource(source, 0, len("let result = lat"), "")
 	for _, item := range items {
 		if item.Label == "later" {

@@ -11,58 +11,46 @@ import (
 )
 
 func (p *Parser) typeRecord(line int) (TypeExpr, error) {
-	type pendingTypeField struct {
-		field    TypeField
-		typeSpan SourceSpan
-	}
-	fields := make([]pendingTypeField, 0)
-	seen := make(map[string]bool)
 	if !p.consumeToken(sourceTokenIndent) {
 		return TypeExpr{}, fmt.Errorf("line %d: expected an indented type definition", line)
 	}
+	var result TypeExpr
+	seen := map[string]bool{}
 	for {
-		fieldTokens, fieldLine, hasField, err := p.nextTypeRecordField(line)
+		tokens, fieldLine, ok, err := p.nextTypeRecordField(line)
 		if err != nil {
 			return TypeExpr{}, err
 		}
-		if !hasField {
+		if !ok {
 			break
 		}
-		header, ok := p.typeRecordFieldHeader(fieldTokens)
-		if !ok || header.typeSpan.Start == header.typeSpan.End {
+		header, valid := p.typeRecordFieldHeader(tokens)
+		if !valid || !identifier(header.name) {
 			return TypeExpr{}, fmt.Errorf("line %d: expected type field: Type", fieldLine)
 		}
-		if !identifier(header.name) {
-			return TypeExpr{}, fmt.Errorf("line %d: invalid type field %q", fieldLine, header.name)
-		}
 		if seen[header.name] {
-			return TypeExpr{}, fmt.Errorf("line %d: duplicate type field %q", fieldLine, header.name)
+			return TypeExpr{}, syntaxDiagnostic(fmt.Errorf("duplicate type field %q", header.name), header.nameSpan)
 		}
 		seen[header.name] = true
-		fields = append(fields, pendingTypeField{
-			field:    TypeField{Name: header.name, NameSpan: header.nameSpan, Optional: header.optional},
-			typeSpan: header.typeSpan,
-		})
+		var t TypeExpr
+		if header.typeSpan.Start == header.typeSpan.End {
+			t, err = p.typeRecord(fieldLine)
+		} else {
+			t, err = p.parseTypeExpressionSourceSpan(header.typeSpan)
+		}
+		if err != nil {
+			return TypeExpr{}, fmt.Errorf("line %d: %w", fieldLine, err)
+		}
+		if len(result.Fields) == 0 {
+			result.Span.Start = header.nameSpan.Start
+		}
+		result.Span.End = t.Span.End
+		result.Fields = append(result.Fields, TypeField{Name: header.name, NameSpan: header.nameSpan, Type: t, Optional: header.optional})
 	}
-	if len(fields) == 0 {
+	if len(result.Fields) == 0 {
 		return TypeExpr{}, fmt.Errorf("line %d: type record cannot be empty", line)
 	}
-	first := fields[0]
-	last := fields[len(fields)-1]
-	typeExpr := TypeExpr{
-		Span:   SourceSpan{Start: first.field.NameSpan.Start, End: last.typeSpan.End},
-		Fields: make([]TypeField, 0, len(fields)),
-	}
-	for _, pending := range fields {
-		fieldType, err := p.parseTypeExpressionSourceSpan(pending.typeSpan)
-		if err != nil {
-			return TypeExpr{}, fmt.Errorf("line %d: %w", line, err)
-		}
-		pending.field.Type = fieldType
-		typeExpr.Fields = append(typeExpr.Fields, pending.field)
-	}
-
-	return typeExpr, nil
+	return result, nil
 }
 
 func (p *Parser) nextTypeRecordField(parentLine int) ([]sourceToken, int, bool, error) {
@@ -194,6 +182,7 @@ func parseTypeExpressionSource(source expressionSource, start, end int) (TypeExp
 	}
 	if source.ByteAt(start) == '{' && source.ByteAt(end-1) == '}' {
 		typeExpr := TypeExpr{Span: source.PhysicalSpan(start, end), Fields: make([]TypeField, 0)}
+		seen := map[string]bool{}
 		for _, fieldRange := range splitTypeSourceRanges(source, start+1, end-1, ',', true) {
 			colon := sourceRangeByteIndex(source, fieldRange[0], fieldRange[1], ':')
 			nameEndRange := fieldRange[1]
@@ -210,6 +199,10 @@ func parseTypeExpressionSource(source expressionSource, start, end int) (TypeExp
 			if colon < 0 || !identifier(name) {
 				return TypeExpr{}, fmt.Errorf("invalid type field %q", source.Text(nameStart, nameEnd))
 			}
+			if seen[name] {
+				return TypeExpr{}, syntaxDiagnostic(fmt.Errorf("duplicate type field %q", name), source.PhysicalSpan(nameStart, fieldNameEnd))
+			}
+			seen[name] = true
 			fieldTypeExpr, err := parseTypeExpressionSource(source, colon+1, fieldRange[1])
 			if err != nil {
 				return TypeExpr{}, err

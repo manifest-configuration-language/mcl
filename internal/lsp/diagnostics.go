@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/manifest-configuration-language/mcl/internal/engine"
+	sourcepkg "github.com/manifest-configuration-language/mcl/internal/source"
 	"github.com/manifest-configuration-language/mcl/internal/sourceindex"
 	"github.com/manifest-configuration-language/mcl/internal/syntax"
 	"github.com/manifest-configuration-language/mcl/pkg/mcl"
@@ -48,9 +49,37 @@ type diagnostic struct {
 }
 
 type diagnosticIdentity struct {
-	code, message          string
-	startLine, startColumn int
-	endLine, endColumn     int
+	code, message, source string
+	severity              int
+	start, end            location
+}
+
+type diagnosticSet struct {
+	byURI map[string][]diagnostic
+	seen  map[string]map[diagnosticIdentity]int
+}
+
+func newDiagnosticSet() diagnosticSet {
+	return diagnosticSet{byURI: make(map[string][]diagnostic), seen: make(map[string]map[diagnosticIdentity]int)}
+}
+
+func (set diagnosticSet) add(uri string, value diagnostic) {
+	id := diagnosticIdentity{code: value.Code, message: value.Message, source: value.Source, severity: value.Severity, start: value.Range.Start, end: value.Range.End}
+	if set.seen[uri] == nil {
+		set.seen[uri] = make(map[diagnosticIdentity]int)
+	}
+	if index, exists := set.seen[uri][id]; exists {
+		existing := &set.byURI[uri][index]
+		for _, related := range value.RelatedInformation {
+			if !slices.Contains(existing.RelatedInformation, related) {
+				existing.RelatedInformation = append(existing.RelatedInformation, related)
+			}
+		}
+		return
+	}
+	set.seen[uri][id] = len(set.byURI[uri])
+	value.RelatedInformation = slices.Clone(value.RelatedInformation)
+	set.byURI[uri] = append(set.byURI[uri], value)
 }
 
 func (s *server) diagnosticsForDocument(ctx context.Context, uri, source string, includeEvaluation bool) []diagnostic {
@@ -69,23 +98,9 @@ func (s *server) diagnosticsForDocument(ctx context.Context, uri, source string,
 }
 
 func (s *server) diagnosticsByURIForDocument(ctx context.Context, uri, source string, includeEvaluation bool) (map[string][]diagnostic, []string) {
-	diagnostics := make(map[string][]diagnostic)
-	seen := make(map[string]map[diagnosticIdentity]struct{})
-	appendDiagnostic := func(uri string, value diagnostic) {
-		identity := diagnosticIdentity{
-			code: value.Code, message: value.Message,
-			startLine: value.Range.Start.Line, startColumn: value.Range.Start.Character,
-			endLine: value.Range.End.Line, endColumn: value.Range.End.Character,
-		}
-		if seen[uri] == nil {
-			seen[uri] = make(map[diagnosticIdentity]struct{})
-		}
-		if _, exists := seen[uri][identity]; exists {
-			return
-		}
-		seen[uri][identity] = struct{}{}
-		diagnostics[uri] = append(diagnostics[uri], value)
-	}
+	set := newDiagnosticSet()
+	diagnostics := set.byURI
+	appendDiagnostic := set.add
 	indices := map[string]*sourceindex.Index{uri: sourceindex.New(source)}
 	indexFor := func(uri, source string) *sourceindex.Index {
 		if index, exists := indices[uri]; exists {
@@ -97,9 +112,9 @@ func (s *server) diagnosticsByURIForDocument(ctx context.Context, uri, source st
 		return index
 	}
 	dependencies := []string{documentPath(uri)}
-	module, err := syntax.ParseAST(source)
+	module, err := engine.ParseAST(source)
 	if err != nil {
-		if sourceDiagnostics := collectSourceDiagnostics(err); len(sourceDiagnostics) > 0 {
+		if sourceDiagnostics := sourcepkg.CollectDiagnostics(err); len(sourceDiagnostics) > 0 {
 			for _, sourceDiagnostic := range sourceDiagnostics {
 				appendDiagnostic(uri, makeSpanDiagnostic(indices[uri], sourceDiagnostic.Span, sourceDiagnostic.Code, 1, sourceDiagnostic.DisplayMessage()))
 			}
@@ -114,7 +129,7 @@ func (s *server) diagnosticsByURIForDocument(ctx context.Context, uri, source st
 			loadedModules, err := evaluateDocument(ctx, uri, source, module, s.overlayFiles())
 			dependencies = append(dependencies, loadedModules...)
 			if err != nil {
-				if sourceDiagnostics := collectSourceDiagnostics(err); len(sourceDiagnostics) > 0 {
+				if sourceDiagnostics := sourcepkg.CollectDiagnostics(err); len(sourceDiagnostics) > 0 {
 					for _, sourceDiagnostic := range sourceDiagnostics {
 						diagnosticURI := uri
 						diagnosticSource := source
@@ -152,39 +167,6 @@ func (s *server) diagnosticsByURIForDocument(ctx context.Context, uri, source st
 	dependencies = normalizePaths(dependencies)
 
 	return diagnostics, dependencies
-}
-
-func collectSourceDiagnostics(err error) []mcl.SourceDiagnosticError {
-	var diagnostics []mcl.SourceDiagnosticError
-	var visit func(error)
-	visit = func(current error) {
-		if current == nil {
-			return
-		}
-		if joined, ok := current.(interface{ Unwrap() []error }); ok {
-			for _, child := range joined.Unwrap() {
-				visit(child)
-			}
-
-			return
-		}
-		if diagnostic, ok := current.(mcl.SourceDiagnosticError); ok { //nolint:errorlint // Joinと単一wrapを先にたどるため、ここでは直接型を確認します。
-			diagnostics = append(diagnostics, diagnostic)
-
-			return
-		}
-		if wrapped, ok := current.(interface{ Unwrap() error }); ok {
-			visit(wrapped.Unwrap())
-
-			return
-		}
-		if diagnostic, ok := mcl.SourceDiagnosticFromError(current); ok {
-			diagnostics = append(diagnostics, diagnostic)
-		}
-	}
-	visit(err)
-
-	return diagnostics
 }
 
 func normalizePaths(paths []string) []string {
@@ -325,7 +307,9 @@ func (s *server) publishDiagnosticResult(result diagnosticResult) error {
 			s.documents[uri] = state
 		}
 	}
-	currentDiagnostics := make(map[string][]diagnostic, len(s.documents))
+	s.syncDependencyWatchesLocked()
+	set := newDiagnosticSet()
+	currentDiagnostics := set.byURI
 	documentURIs := make([]string, 0, len(s.documents))
 	for uri := range s.documents {
 		documentURIs = append(documentURIs, uri)
@@ -339,8 +323,9 @@ func (s *server) publishDiagnosticResult(result diagnosticResult) error {
 		}
 		slices.Sort(diagnosticURIs)
 		for _, uri := range diagnosticURIs {
-			diagnostics := state.Diagnostics[uri]
-			currentDiagnostics[uri] = append(currentDiagnostics[uri], diagnostics...)
+			for _, item := range state.Diagnostics[uri] {
+				set.add(uri, item)
+			}
 		}
 	}
 	currentURIs := make(map[string]struct{}, len(currentDiagnostics))
@@ -430,8 +415,11 @@ func evaluateDocument(ctx context.Context, uri, source string, module syntax.Mod
 				Overlays: overlays,
 			},
 		})
-		dependencies := make([]string, 0, len(result.ReadFiles))
-		for _, relative := range result.ReadFiles {
+		dependencies := make([]string, 0, len(result.ReadFiles)+len(result.WatchCandidates)+1)
+		if result.ProjectRoot != "" {
+			dependencies = append(dependencies, filepath.Join(result.ProjectRoot, "mcl.lock"))
+		}
+		for _, relative := range slices.Concat(result.ReadFiles, result.WatchCandidates) {
 			dependencies = append(dependencies, filepath.Join(result.ProjectRoot, filepath.FromSlash(relative)))
 		}
 

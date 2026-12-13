@@ -18,13 +18,14 @@ import (
 func TestRenderPhaseArtifactsPreservesResourceAndLifecycle(t *testing.T) {
 	t.Parallel()
 
-	source := `let resource =
+	source := `import "std:lifecycle" as lifecycle
+let resource =
   apiVersion: "coordination.k8s.io/v1"
   kind: "Lease"
   metadata:
     name: "sample"
 
-let hook = lifecycle.attach(resource, ["before.create", "after.create"], 4, false, ["on-success"])
+let hook = lifecycle.attach(resource, {events: ["before.create", "after.create"], priority: 4, wait: false, cleanup: ["on-success"]})
 emit hook
 `
 	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
@@ -78,7 +79,8 @@ func TestLifecyclePriorityUsesSignedInt64Range(t *testing.T) {
 		t.Run("attach/"+test.priority, func(t *testing.T) {
 			t.Parallel()
 
-			source := `let hook = lifecycle.attach({apiVersion: "v1", kind: "ConfigMap", metadata: {name: "sample"}}, ["before.create"], ` + test.priority + `, false, [])
+			source := `import "std:lifecycle" as lifecycle
+let hook = lifecycle.attach({apiVersion: "v1", kind: "ConfigMap", metadata: {name: "sample"}}, {events: ["before.create"], priority: ` + test.priority + `, wait: false, cleanup: []})
 emit hook
 `
 			evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "main.mcl"), Source: new(source)}})
@@ -130,8 +132,10 @@ emit resources
 
 func TestExplicitArtifactIdentityAcrossEvaluations(t *testing.T) {
 	t.Parallel()
-	const source = `import "std:list" as lists
-fn hook(id: String) = lifecycle.withIdentity(lifecycle.attach({apiVersion: "batch/v1", kind: "Job", metadata: {generateName: "job-", labels: {id: id}}}, ["before.create", "before.update"], 0, false, []), id)
+	const source = `import "std:lifecycle" as lifecycle
+import "std:list" as lists
+fn hook(id: String) -> Map<String, Any>:
+  lifecycle.withIdentity(lifecycle.attach({apiVersion: "batch/v1", kind: "Job", metadata: {generateName: "job-", labels: {id: id}}}, {events: ["before.create", "before.update"], priority: 0, wait: false, cleanup: []}), id)
 let resources = lists.map(ITEMS, hook)
 emit each resources
 `
@@ -178,8 +182,10 @@ emit each resources
 
 func TestExplicitArtifactIdentityValidation(t *testing.T) {
 	t.Parallel()
-	const source = `import "std:list" as lists
-fn hook(id: String) = lifecycle.withIdentity(lifecycle.attach({apiVersion: "batch/v1", kind: "Job", metadata: {generateName: "job-"}}, ["before.create"], 0, false, []), id)
+	const source = `import "std:lifecycle" as lifecycle
+import "std:list" as lists
+fn hook(id: String) -> Map<String, Any>:
+  lifecycle.withIdentity(lifecycle.attach({apiVersion: "batch/v1", kind: "Job", metadata: {generateName: "job-"}}, {events: ["before.create"], priority: 0, wait: false, cleanup: []}), id)
 let resources = lists.map(ITEMS, hook)
 emit each resources
 `

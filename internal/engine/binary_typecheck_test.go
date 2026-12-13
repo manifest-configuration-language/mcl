@@ -14,15 +14,24 @@ func TestUnionBinarySameBindingAcceptedAndIndependentRejected(t *testing.T) {
 
 		source := `type Num = Int | Decimal
 
-fn double(x: Int | Decimal) -> Int | Decimal = x + x
-fn doubleAlias(x: Num) -> Num = x + x
-fn subtractSelf(x: Int | Decimal) -> Int | Decimal = x - x
-fn multiplySelf(x: Int | Decimal) -> Int | Decimal = x * x
-fn compareSelf(x: Int | Decimal) -> Bool = x < x
-fn doubleField(r: { value: Int | Decimal }) -> Int | Decimal = r.value + r.value
-fn addSameIntOrString(x: Int | String) -> Int | String = x + x
-fn compareSameIntOrString(x: Int | String) -> Bool = x <= x
-fn equalIndependent(x: Int | Decimal, y: Int | Decimal) -> Bool = x == y
+fn double(x: Int | Decimal) -> Int | Decimal:
+  x + x
+fn doubleAlias(x: Num) -> Num:
+  x + x
+fn subtractSelf(x: Int | Decimal) -> Int | Decimal:
+  x - x
+fn multiplySelf(x: Int | Decimal) -> Int | Decimal:
+  x * x
+fn compareSelf(x: Int | Decimal) -> Bool:
+  x < x
+fn doubleField(r: { value: Int | Decimal }) -> Int | Decimal:
+  r.value + r.value
+fn addSameIntOrString(x: Int | String) -> Int | String:
+  x + x
+fn compareSameIntOrString(x: Int | String) -> Bool:
+  x <= x
+fn equalIndependent(x: Int | Decimal, y: Int | Decimal) -> Bool:
+  x == y
 
 let a: Int | Decimal = 2
 let b: Int | Decimal = 1.5
@@ -75,7 +84,8 @@ emit {
 	}{
 		{
 			name: "independent Int|Decimal addition",
-			source: `fn add(x: Int | Decimal, y: Int | Decimal) -> Int | Decimal = x + y
+			source: `fn add(x: Int | Decimal, y: Int | Decimal) -> Int | Decimal:
+  x + y
 emit add(1, 2.0)
 `,
 			wantErr: "operator + expects two numeric operands of the same type",
@@ -83,14 +93,16 @@ emit add(1, 2.0)
 		{
 			name: "independent aliased union subtraction",
 			source: `type Num = Int | Decimal
-fn sub(x: Num, y: Num) -> Num = x - y
+fn sub(x: Num, y: Num) -> Num:
+  x - y
 emit sub(1, 2.0)
 `,
 			wantErr: "operator - expects operands of the same numeric type",
 		},
 		{
 			name: "independent union ordered comparison",
-			source: `fn cmp(x: Int | Decimal, y: Int | Decimal) -> Bool = x < y
+			source: `fn cmp(x: Int | Decimal, y: Int | Decimal) -> Bool:
+  x < y
 emit cmp(1, 2)
 `,
 			wantErr: "cannot compare Int with Decimal",
@@ -98,7 +110,8 @@ emit cmp(1, 2)
 		{
 			name: "syntactically identical call expressions do not correlate",
 			source: `let initNum: Int | Decimal = 1
-fn getNum() -> Int | Decimal = initNum
+fn getNum() -> Int | Decimal:
+  initNum
 emit getNum() + getNum()
 `,
 			wantErr: "operator + expects two numeric operands of the same type",
@@ -112,7 +125,8 @@ emit xs[0] + xs[0]
 		},
 		{
 			name: "same binding with incompatible union member",
-			source: `fn bad(x: Int | Bool) -> Int | Bool = x + x
+			source: `fn bad(x: Int | Bool) -> Int | Bool:
+  x + x
 emit bad(1)
 `,
 			wantErr: "operator + expects two numeric operands of the same type",

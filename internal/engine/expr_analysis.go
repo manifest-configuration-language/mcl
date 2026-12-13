@@ -13,11 +13,6 @@ func expressionReferences(expression Expr) []string {
 			if !locals[root] {
 				references = append(references, root)
 			}
-		case *OptionalReferenceExpr:
-			root := referenceRoot(node.Path)
-			if !locals[root] {
-				references = append(references, root)
-			}
 		case *LambdaExpr:
 			nested := cloneLocals(locals)
 			for _, parameter := range node.Parameters {
@@ -84,6 +79,11 @@ func walkExprChildren(expression Expr, visit func(Expr)) {
 		visit(node.Right)
 	case *UnaryExpr:
 		visit(node.Operand)
+	case *MatchExpr:
+		visit(node.Subject)
+		for _, arm := range node.Cases {
+			visit(arm.Body)
+		}
 	case *IndexExpr:
 		visit(node.Base)
 		visit(node.Key)

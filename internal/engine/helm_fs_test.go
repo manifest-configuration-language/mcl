@@ -70,12 +70,13 @@ func TestHelmRenderAcceptsOptionsFunctionReturningMap(t *testing.T) {
 		helmConfigMapPath:  &fstest.MapFile{Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}\n")},
 	}
 	source := `import "std:helm" as helm
-fn options() -> Map<String, Any> =
+fn options() -> Map<String, Any>:
   releaseName: "mcl"
   namespace: "default"
   kubeVersion: "1.36.0"
   apiVersions: []
-fn chartResources() -> List<Map<String, Any>> = helm.render("chart", options())
+fn chartResources() -> List<Map<String, Any>>:
+  helm.render("chart", options())
 emit each chartResources()
 `
 	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: "main.mcl", FS: files, Source: new(source)}})

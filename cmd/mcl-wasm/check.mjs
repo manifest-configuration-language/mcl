@@ -56,7 +56,18 @@ for (const testCase of [
   { priority: '-9223372036854775809', ok: false },
   { priority: '9223372036854775808', ok: false },
 ]) {
-  const source = `let hook = lifecycle.attach({apiVersion: "v1", kind: "ConfigMap", metadata: {name: "sample"}}, ["before.create"], ${testCase.priority}, false, [])\nemit hook\n`;
+  const source = `import "std:lifecycle" as lifecycle
+
+let options: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+  priority: ${testCase.priority}
+  wait: false
+  cleanup: []
+
+let hook = lifecycle.attach({apiVersion: "v1", kind: "ConfigMap", metadata: {name: "sample"}}, options)
+emit hook
+`;
   const response = JSON.parse(
     globalThis.mclWasm.run(
       JSON.stringify({

@@ -44,9 +44,9 @@ function assertToken(tokens, text, scope) {
 const lines = tokenize([
   "# Keep this comment",
   'let greeting = "hello \\\"MCL\\\""',
-  "if greeting != \"\" and key(greeting) { emit output }",
+  "if greeting != \"\" and match greeting { emit output }",
   "fn(value) => value ?? 1",
-  "fn resourceName(name: String) -> String = name",
+  "fn resourceName(name: String) -> String:",
   "filter(greeting)",
   'let message = """',
   "multiline text",
@@ -55,6 +55,9 @@ const lines = tokenize([
   "foo#bar",
   "foo #bar",
   "1e3 1.2E-3 2.5e+4",
+  "validate descendants by type List<Int> minMatches 0 using ok",
+  "let keys = [...config?.items?[key]]",
+  'case "Deployment":',
 ]);
 
 assertToken(lines[0], "# Keep this comment", "comment.line.number-sign.mcl");
@@ -69,7 +72,7 @@ assertToken(lines[2], "if", "keyword.control.mcl");
 assertToken(lines[2], "greeting", "variable.other.mcl");
 assertToken(lines[2], "!=", "keyword.operator.mcl");
 assertToken(lines[2], "and", "keyword.operator.mcl");
-assertToken(lines[2], "key", "keyword.control.mcl");
+assertToken(lines[2], "match", "keyword.control.mcl");
 assertToken(lines[2], "emit", "keyword.control.mcl");
 assertToken(lines[2], "output", "constant.language.mcl");
 assertToken(lines[3], "=>", "keyword.operator.mcl");
@@ -82,5 +85,13 @@ assertToken(lines[9], "is", "variable.other.mcl");
 assertToken(lines[12], "1e3", "constant.numeric.mcl");
 assertToken(lines[12], "1.2E-3", "constant.numeric.mcl");
 assertToken(lines[12], "2.5e+4", "constant.numeric.mcl");
+
+for (const keyword of ["validate", "descendants", "by", "type", "minMatches", "using"]) {
+  assertToken(lines[13], keyword, "keyword.control.mcl");
+}
+for (const operator of ["...", "?.", "?["]) {
+  assertToken(lines[14], operator, "keyword.operator.mcl");
+}
+assertToken(lines[15], "case", "keyword.control.mcl");
 
 registry.dispose();

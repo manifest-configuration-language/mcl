@@ -5,7 +5,9 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,7 +15,7 @@ import (
 	"github.com/manifest-configuration-language/mcl/pkg/mcl"
 )
 
-func explainCommand(ctx context.Context, filePath, apiVersion, kind, name, namespace, phase, operation, path string, parameters map[string]jsontext.Value, evaluationOptions mcl.EvaluationOptions) error {
+func explainCommand(ctx context.Context, writer io.Writer, filePath, apiVersion, kind, name, namespace, phase, operation, path string, parameters map[string]jsontext.Value, evaluationOptions mcl.EvaluationOptions) error {
 	if apiVersion == "" || kind == "" || name == "" {
 		return errors.New("explain requires --api-version, --kind, and --name")
 	}
@@ -55,22 +57,28 @@ func explainCommand(ctx context.Context, filePath, apiVersion, kind, name, names
 	if err != nil {
 		return fmt.Errorf("render selected value: %w", err)
 	}
-	fmt.Fprintf(os.Stdout, "Resource: %s %s/%s", apiVersion, kind, name)
+	fmt.Fprintf(writer, "Resource: %s %s/%s", apiVersion, kind, name)
 	if namespace != "" {
-		fmt.Fprintf(os.Stdout, " namespace=%s", namespace)
+		fmt.Fprintf(writer, " namespace=%s", namespace)
 	}
-	fmt.Fprintf(os.Stdout, "\nPath: %s\n\nRendered YAML:\n", path)
-	if _, err := os.Stdout.Write(output); err != nil {
+	fmt.Fprintf(writer, "\nPath: %s\n\nRendered YAML:\n", path)
+	if _, err := writer.Write(output); err != nil {
 		return err
 	}
-	fmt.Fprintln(os.Stdout, "Provenance:")
+	fmt.Fprintln(writer, "Provenance:")
 	if len(locations) == 0 {
-		fmt.Fprintln(os.Stdout, "  No source locations are available for this value.")
+		fmt.Fprintln(writer, "  No source locations are available for this value.")
 
 		return nil
 	}
+	protected := make(map[string]bool)
+	for _, parameter := range evaluationOptions.ParameterSources {
+		if parameter.SourcePath != "" {
+			protected[canonicalSourcePath(parameter.SourcePath)] = true
+		}
+	}
 	for _, location := range locations {
-		printExplainLocation(location)
+		printExplainLocation(writer, location, protected[canonicalSourcePath(location.Path)])
 	}
 
 	return nil
@@ -238,7 +246,21 @@ func uniqueExplainLocations(locations []mcl.SourceDiagnosticLocation) []mcl.Sour
 	return unique
 }
 
-func printExplainLocation(location mcl.SourceDiagnosticLocation) {
+func canonicalSourcePath(path string) string {
+	if path == "" {
+		return ""
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	if resolved, err := filepath.EvalSymlinks(absolute); err == nil {
+		return resolved
+	}
+	return absolute
+}
+
+func printExplainLocation(writer io.Writer, location mcl.SourceDiagnosticLocation, omitSnippet bool) {
 	label := location.Message
 	if label == "" {
 		label = "Source location"
@@ -250,15 +272,18 @@ func printExplainLocation(location mcl.SourceDiagnosticLocation) {
 	source, err := os.ReadFile(location.Path)
 	if err == nil && location.Path != "" && location.Span.Start >= 0 && location.Span.Start <= len(source) {
 		line, column, lineText := sourceLineAt(source, location.Span.Start)
-		fmt.Fprintf(os.Stdout, "  %s: %s:%d:%d\n", label, path, line, column)
-		fmt.Fprintf(os.Stdout, "    %d | %s\n", line, lineText)
-		fmt.Fprintf(os.Stdout, "      | %s^\n", strings.Repeat(" ", max(column-1, 0)))
+		fmt.Fprintf(writer, "  %s: %s:%d:%d\n", label, path, line, column)
+		if omitSnippet {
+			return
+		}
+		fmt.Fprintf(writer, "    %d | %s\n", line, lineText)
+		fmt.Fprintf(writer, "      | %s^\n", strings.Repeat(" ", max(column-1, 0)))
 
 		return
 	}
-	fmt.Fprintf(os.Stdout, "  %s: %s", label, path)
+	fmt.Fprintf(writer, "  %s: %s", label, path)
 	if location.Span.End > location.Span.Start {
-		fmt.Fprintf(os.Stdout, ": %d-%d", location.Span.Start, location.Span.End)
+		fmt.Fprintf(writer, ": %d-%d", location.Span.Start, location.Span.End)
 	}
-	fmt.Fprintln(os.Stdout)
+	fmt.Fprintln(writer)
 }

@@ -92,52 +92,44 @@ const (
 	builtinDeferredEvaluationPredicate
 )
 
-var builtinRegistry = []builtin{
-	{name: fnLen, module: "std:core", exportName: fnLen, parameters: []string{paramValue}, documentation: "文字列、リスト、マップの長さを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticLenBuiltin, pureEvaluation: evaluateLenBuiltin},
-	{name: fnReplace, module: "std:core", exportName: fnReplace, parameters: []string{paramValue}, documentation: "マップのマージ時に値を置き換える指定をします。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticReplaceBuiltin, pureEvaluation: evaluateReplaceBuiltin},
-	{name: fnClone, module: "std:core", exportName: fnClone, parameters: []string{paramValue}, documentation: "値のディープコピーを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticCloneBuiltin, pureEvaluation: evaluateCloneBuiltin, deferred: builtinDeferredEvaluationClone},
-	{name: fnContains, module: stdlibListModule, exportName: fnContains, parameters: []string{paramValues, paramValue}, documentation: "リスト内の値、または文字列内の部分文字列を検索します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticContainsBuiltin, pureEvaluation: evaluateContainsBuiltin},
-	{name: fnCryptoSHA256, module: "std:crypto", exportName: "sha256", parameters: []string{paramValue, "hexLength"}, documentation: "値を決定的なJSON bytesへ変換し、指定した16進文字数の小文字SHA-256 digestを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticCryptoSHA256, pureEvaluation: evaluateCryptoSHA256},
-	{name: fnJSONEncode, module: "std:json", exportName: "encode", parameters: []string{paramValue}, documentation: "値を決定的なJSON文字列へ変換します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticJSONEncode, pureEvaluation: evaluateJSONEncode},
-	{name: fnHashFNV1a64, module: "std:hash", exportName: "fnv1a64", parameters: []string{paramValue}, documentation: "値を決定的なJSON bytesへ変換し、非暗号学的なFNV-1a 64-bit digestを小文字16進数で返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticFNV1a64, pureEvaluation: evaluateFNV1a64},
-	{name: fnConcat, module: stdlibListModule, exportName: fnConcat, parameters: []string{"first", "second"}, documentation: "2つのリストを連結します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticConcatBuiltin, pureEvaluation: evaluateConcatBuiltin},
-	{name: fnUnion, module: stdlibListModule, exportName: fnUnion, parameters: []string{"first", "second"}, documentation: "重複を除きながら2つのリストを結合します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticUnionBuiltin, pureEvaluation: evaluateUnionBuiltin},
-	{name: fnFlatten, module: stdlibListModule, exportName: fnFlatten, parameters: []string{paramValues}, documentation: "リストのリストを1階層平坦化します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticFlattenBuiltin, pureEvaluation: evaluateFlattenBuiltin},
-	{name: fnReplaceAt, module: stdlibListModule, exportName: fnReplaceAt, parameters: []string{paramValues, paramIndex, paramValue}, documentation: "リストの指定位置にある要素を置き換えます。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticReplaceAtBuiltin, pureEvaluation: evaluateReplaceAtBuiltin},
-	{name: fnMergeByKey, module: stdlibListModule, exportName: fnMergeByKey, parameters: []string{"existing", "overrides", paramKey}, documentation: "指定したキーを使ってマップのリストをマージします。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticMergeByKeyBuiltin, pureEvaluation: evaluateMergeByKeyBuiltin},
-	{name: fnMap, module: stdlibListModule, exportName: fnMap, parameters: []string{paramValues, "transform"}, documentation: "リストの各要素に関数を適用します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder},
-	{name: fnFlatMap, module: stdlibListModule, exportName: fnFlatMap, parameters: []string{paramValues, "transform"}, documentation: "リストの各要素へListを返す関数を適用し、結果を1段平坦化します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder},
-	{name: fnFilter, module: stdlibListModule, exportName: fnFilter, parameters: []string{paramValues, "predicate"}, documentation: "条件に一致する要素だけをリストに残します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder, deferred: builtinDeferredEvaluationPredicate},
-	{name: fnExactlyOne, module: stdlibListModule, exportName: fnExactlyOne, parameters: []string{paramValues, "predicate"}, documentation: "条件に一致する要素が1つであることを確認して返します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder, deferred: builtinDeferredEvaluationPredicate},
-	{name: fnFold, module: stdlibListModule, exportName: fnFold, parameters: []string{paramValues, "initial", "combine"}, documentation: "初期値と関数を使ってリストの要素を1つの値にまとめます。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder},
-	{name: fnKeyOf, module: "std:map", exportName: fnKeyOf, parameters: []string{"mapping", paramKey}, documentation: "マップに指定したキーが存在することを確認し、そのキーを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticKeyOfBuiltin, pureEvaluation: evaluateKeyOfBuiltin},
-	{name: fnStringJoin, module: stdlibStringModule, exportName: "join", parameters: []string{paramValues, "separator"}, documentation: "StringのListを指定したseparatorで連結します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticStringJoinBuiltin, pureEvaluation: evaluateStringJoinBuiltin},
-	{name: fnStringTrim, module: stdlibStringModule, exportName: "trim", parameters: []string{paramValue}, documentation: "文字列の前後にあるUnicode whitespaceを削除します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticStringTrimBuiltin, pureEvaluation: evaluateStringTrimBuiltin},
-	{name: fnKustomizeBuild, module: "std:kustomize", exportName: "build", parameters: []string{paramSource, paramRevision, "directory"}, documentation: "指定したKustomizeディレクトリをビルドします。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
-	{name: fnManifestLoad, module: "std:manifest", exportName: "load", parameters: []string{paramSource}, documentation: "指定したソースからManifestを読み込みます。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
-	{name: fnManifestLoadOne, module: "std:manifest", exportName: "loadOne", parameters: []string{paramSource}, documentation: "指定したソースから単一のManifestを読み込みます。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
-	{name: fnHelmRender, module: "std:helm", exportName: "render", parameters: []string{paramSource, "options"}, documentation: "指定したHelmチャートをレンダリングします。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
-	{name: "lifecycle.withIdentity", module: "std:lifecycle", exportName: "withIdentity", parameters: []string{paramValue, "identity"}, documentation: "Lifecycleが設定された値に操作間で共通の論理キーを設定します。同じArtifactには同じキー、異なるArtifactには異なるキーを指定してください。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticLifecycleWithIdentity, pureEvaluation: lifecycleWithIdentity},
-	{name: fnLifecycleAttach, module: "std:lifecycle", exportName: "attach", parameters: []string{paramValue, "events", "priority", "wait", "cleanup"}, documentation: "値にLifecycleイベントを関連付けます。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticLifecycleAttachBuiltin, pureEvaluation: lifecycleAttach},
+var builtinRegistry []builtin
+
+func init() {
+	builtinRegistry = []builtin{
+		{name: fnLen, exportName: fnLen, parameters: []string{paramValue}, documentation: "文字列、リスト、マップの長さを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticLenBuiltin, pureEvaluation: evaluateLenBuiltin},
+		{name: fnClone, exportName: fnClone, parameters: []string{paramValue}, documentation: "値のディープコピーを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticCloneBuiltin, pureEvaluation: evaluateCloneBuiltin, deferred: builtinDeferredEvaluationClone},
+		{name: fnContains, module: stdlibStringModule, exportName: "contains", parameters: []string{"text", "substring"}, documentation: "文字列内の部分文字列を検索します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticContainsBuiltin, pureEvaluation: evaluateContainsBuiltin},
+		{name: fnCryptoSHA256, module: "std:crypto", exportName: "sha256", parameters: []string{paramValue, "hexLength"}, documentation: "値を決定的なJSON bytesへ変換し、指定した16進文字数の小文字SHA-256 digestを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticCryptoSHA256, pureEvaluation: evaluateCryptoSHA256},
+		{name: fnJSONEncode, module: "std:json", exportName: "encode", parameters: []string{paramValue}, documentation: "値を決定的なJSON文字列へ変換します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticJSONEncode, pureEvaluation: evaluateJSONEncode},
+		{name: fnHashFNV1a64, module: "std:hash", exportName: "fnv1a64", parameters: []string{paramValue}, documentation: "値を決定的なJSON bytesへ変換し、非暗号学的なFNV-1a 64-bit digestを小文字16進数で返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticFNV1a64, pureEvaluation: evaluateFNV1a64},
+		{name: fnConcat, module: stdlibListModule, exportName: fnConcat, parameters: []string{"first", "second"}, documentation: "2つのリストを連結します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticConcatBuiltin, pureEvaluation: evaluateConcatBuiltin},
+		{name: fnUnion, module: stdlibListModule, exportName: fnUnion, parameters: []string{"first", "second"}, documentation: "重複を除きながら2つのリストを結合します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticUnionBuiltin, pureEvaluation: evaluateUnionBuiltin},
+		{name: fnFlatten, module: stdlibListModule, exportName: fnFlatten, parameters: []string{paramValues}, documentation: "リストのリストを1階層平坦化します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticFlattenBuiltin, pureEvaluation: evaluateFlattenBuiltin},
+		{name: fnReplaceAt, module: stdlibListModule, exportName: fnReplaceAt, parameters: []string{paramValues, paramIndex, paramValue}, documentation: "リストの指定位置にある要素を置き換えます。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticReplaceAtBuiltin, pureEvaluation: evaluateReplaceAtBuiltin},
+		{name: fnMergeByKey, module: stdlibListModule, exportName: fnMergeByKey, parameters: []string{"existing", "overrides", paramKey}, documentation: "指定したキーを使ってマップのリストをマージします。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticMergeByKeyBuiltin, pureEvaluation: evaluateMergeByKeyBuiltin},
+		{name: fnMap, module: stdlibListModule, exportName: fnMap, parameters: []string{paramValues, "transform"}, documentation: "リストの各要素に関数を適用します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder},
+		{name: fnFlatMap, module: stdlibListModule, exportName: fnFlatMap, parameters: []string{paramValues, "transform"}, documentation: "リストの各要素へListを返す関数を適用し、結果を1段平坦化します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder},
+		{name: fnFilter, module: stdlibListModule, exportName: fnFilter, parameters: []string{paramValues, "predicate"}, documentation: "条件に一致する要素だけをリストに残します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder, deferred: builtinDeferredEvaluationPredicate},
+		{name: fnExactlyOne, module: stdlibListModule, exportName: fnExactlyOne, parameters: []string{paramValues, "predicate"}, documentation: "条件に一致する要素が1つであることを確認して返します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder, deferred: builtinDeferredEvaluationPredicate},
+		{name: fnFold, module: stdlibListModule, exportName: fnFold, parameters: []string{paramValues, "initial", "combine"}, documentation: "初期値と関数を使ってリストの要素を1つの値にまとめます。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder},
+		{name: fnKeyOf, module: "std:map", exportName: fnKeyOf, parameters: []string{"mapping", paramKey}, documentation: "マップに指定したキーが存在することを確認し、そのキーを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticKeyOfBuiltin, pureEvaluation: evaluateKeyOfBuiltin},
+		{name: fnStringJoin, module: stdlibStringModule, exportName: "join", parameters: []string{paramValues, "separator"}, documentation: "StringのListを指定したseparatorで連結します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticStringJoinBuiltin, pureEvaluation: evaluateStringJoinBuiltin},
+		{name: fnStringTrim, module: stdlibStringModule, exportName: "trim", parameters: []string{paramValue}, documentation: "文字列の前後にあるUnicode whitespaceを削除します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticStringTrimBuiltin, pureEvaluation: evaluateStringTrimBuiltin},
+		{name: fnKustomizeBuild, module: "std:kustomize", exportName: "build", parameters: []string{paramSource, paramRevision, "directory"}, documentation: "指定したKustomizeディレクトリをビルドします。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
+		{name: fnManifestLoad, module: "std:manifest", exportName: "load", parameters: []string{paramSource}, documentation: "指定したソースからManifestを読み込みます。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
+		{name: fnManifestMerge, module: "std:manifest", exportName: "merge", parameters: []string{"base", "patch"}, documentation: "Kubernetes Schema のマージ規則に従ってリソースを合成します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferManifestMerge},
+		{name: fnManifestLoadOne, module: "std:manifest", exportName: "loadOne", parameters: []string{paramSource}, documentation: "指定したソースから単一のManifestを読み込みます。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
+		{name: fnHelmRender, module: "std:helm", exportName: "render", parameters: []string{paramSource, "options"}, documentation: "指定したHelmチャートをレンダリングします。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
+		{name: "lifecycle.withIdentity", module: "std:lifecycle", exportName: "withIdentity", parameters: []string{paramValue, "identity"}, documentation: "Lifecycleが設定された値に操作間で共通の論理キーを設定します。同じArtifactには同じキー、異なるArtifactには異なるキーを指定してください。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticLifecycleWithIdentity, pureEvaluation: lifecycleWithIdentity},
+		{name: fnLifecycleAttach, module: "std:lifecycle", exportName: "attach", parameters: []string{paramValue, "options"}, documentation: "値にLifecycleイベントを関連付けます。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticLifecycleAttachBuiltin, pureEvaluation: lifecycleAttach},
+	}
 }
 
-var standardFunctions = func() map[string]struct{} {
-	functions := make(map[string]struct{}, len(builtinRegistry))
-	for _, item := range builtinRegistry {
-		functions[item.name] = struct{}{}
-	}
-
-	return functions
-}()
-
-var standardFunctionParameters = func() map[string][]string {
-	parameters := make(map[string][]string, len(builtinRegistry))
-	for _, item := range builtinRegistry {
-		parameters[item.name] = item.parameters
-	}
-
-	return parameters
-}()
+// IsPrelude reports whether a builtin is visible without a module binding.
+func IsPrelude(name string) bool {
+	item, ok := builtinByName(name)
+	return ok && item.module == ""
+}
 
 func builtinByName(name string) (builtin, bool) {
 	for _, item := range builtinRegistry {
@@ -147,48 +139,6 @@ func builtinByName(name string) (builtin, bool) {
 	}
 
 	return builtin{}, false
-}
-
-func arrangeRuntimeArguments(function string, arguments []RuntimeValue, names []string) ([]RuntimeValue, error) {
-	parameters := standardFunctionParameters[function]
-	if len(names) == 0 {
-		return arguments, nil
-	}
-	if len(names) != len(arguments) {
-		return nil, fmt.Errorf("invalid argument metadata for %s", function)
-	}
-	ordered := make([]RuntimeValue, len(parameters))
-	assigned := make([]bool, len(parameters))
-	position := 0
-	for index, name := range names {
-		if name == "" {
-			for position < len(assigned) && assigned[position] {
-				position++
-			}
-			if position >= len(ordered) {
-				return nil, fmt.Errorf("too many positional arguments for %s", function)
-			}
-			ordered[position] = arguments[index]
-			assigned[position] = true
-			position++
-
-			continue
-		}
-		parameter := slices.Index(parameters, name)
-		if parameter < 0 {
-			return nil, fmt.Errorf("%s has no argument named %q", function, name)
-		}
-		if assigned[parameter] {
-			return nil, fmt.Errorf("argument %q for %s was provided more than once", name, function)
-		}
-		ordered[parameter] = arguments[index]
-		assigned[parameter] = true
-	}
-	if slices.Contains(assigned, false) {
-		return nil, fmt.Errorf("%s expects %d arguments", function, len(parameters))
-	}
-
-	return ordered, nil
 }
 
 func standardRuntimeLibrary(path string) ([]RuntimeEntry, bool) {
@@ -210,9 +160,23 @@ func callRuntimeStandard(name string, arguments []RuntimeValue, names []string, 
 	if !exists {
 		return RuntimeValue{}, fmt.Errorf("unknown standard function %q", name)
 	}
-	ordered, err := arrangeRuntimeArguments(name, arguments, names)
+	ordered, _, err := functionCallRuntimeArguments(builtinParameters(item), arguments, names)
 	if err != nil {
 		return RuntimeValue{}, err
+	}
+	if name == fnManifestMerge {
+		if state == nil || len(ordered) != 2 {
+			return RuntimeValue{}, errors.New("manifest.merge expects a resource and a patch")
+		}
+		base, patch := ordered[0], ordered[1]
+		if shouldDeferKubernetesSchemaMerge(base, state.Module) {
+			return RuntimeValue{Value: runtimeValueData{Kind: Null, SourcePath: state.SourcePath}, Deferred: &typedContinuation{Overlay: &typedOverlayContinuation{Base: base, Patch: patch, SourcePath: state.SourcePath, Kubernetes: true}}}, nil
+		}
+		value, err := mergeManifest(base, patch, state)
+		if err == nil {
+			err = runtimeAllocationBudgetOf(state).chargeValueGraph(value)
+		}
+		return value, err
 	}
 	if item.pureEvaluation != nil {
 		if name == fnClone {
@@ -621,49 +585,11 @@ func evaluateCloneBuiltin(arguments []RuntimeValue) (RuntimeValue, error) {
 	return cloneRuntimeValueGraph(arguments[0], identities), nil
 }
 
-func evaluateReplaceBuiltin(arguments []RuntimeValue) (RuntimeValue, error) {
-	if len(arguments) != 1 {
-		return RuntimeValue{}, fmt.Errorf("%s expects 1 arguments", fnReplace)
-	}
-
-	base := arguments[0]
-
-	return RuntimeValue{Value: runtimeValueData{Kind: Replacement}, Base: &base}, nil
-}
-
 func evaluateContainsBuiltin(arguments []RuntimeValue) (RuntimeValue, error) {
-	if len(arguments) != 2 {
-		return RuntimeValue{}, fmt.Errorf("%s expects 2 arguments", fnContains)
+	if len(arguments) != 2 || arguments[0].Kind() != String || arguments[1].Kind() != String {
+		return RuntimeValue{}, errors.New("string.contains expects two Strings")
 	}
-	container, item := runtimeNodeContents(arguments[0]), arguments[1]
-	switch container.Kind() {
-	case List, AdapterBundle:
-		items, ok := runtimeListValue(container)
-		if !ok {
-			return RuntimeValue{}, errors.New("adapter Bundle must contain a List")
-		}
-		if err := requireRuntimeComparable(item); err != nil {
-			return RuntimeValue{}, fmt.Errorf("contains: %w", err)
-		}
-		for _, candidate := range items.List {
-			if err := requireRuntimeComparable(candidate); err != nil {
-				return RuntimeValue{}, fmt.Errorf("contains: %w", err)
-			}
-			if equalRuntimeValues(candidate, item) {
-				return RuntimeValue{Value: runtimeValueData{Kind: Bool, Bool: true}}, nil
-			}
-		}
-	case String:
-		if item.Kind() != String {
-			return RuntimeValue{}, errors.New("contains expects a String search value")
-		}
-
-		return RuntimeValue{Value: runtimeValueData{Kind: Bool, Bool: strings.Contains(container.Value.Text, item.Value.Text)}}, nil
-	default:
-		return RuntimeValue{}, fmt.Errorf("contains does not accept %s", kindName(container.Kind()))
-	}
-
-	return RuntimeValue{Value: runtimeValueData{Kind: Bool}}, nil
+	return RuntimeValue{Value: runtimeValueData{Kind: Bool, Bool: strings.Contains(arguments[0].TextValue(), arguments[1].TextValue())}}, nil
 }
 
 func evaluateStringTrimBuiltin(arguments []RuntimeValue) (RuntimeValue, error) {
@@ -768,7 +694,7 @@ func mergeByKey(base, overrides, key RuntimeValue) (RuntimeValue, error) {
 				if !equalRuntimeValues(existingKey, overrideKey) {
 					continue
 				}
-				merged, err := mergeRuntimeValues(existing, override)
+				merged, err := mergeWithPolicy(existing, override, false)
 				if err != nil {
 					return RuntimeValue{}, err
 				}
@@ -784,7 +710,7 @@ func mergeByKey(base, overrides, key RuntimeValue) (RuntimeValue, error) {
 				if !equalRuntimeValues(existingKey, overrideKey) {
 					continue
 				}
-				merged, err := mergeRuntimeValues(existing, override)
+				merged, err := mergeWithPolicy(existing, override, false)
 				if err != nil {
 					return RuntimeValue{}, err
 				}
@@ -825,8 +751,8 @@ func lifecycleWithIdentity(arguments []RuntimeValue) (RuntimeValue, error) {
 }
 
 func lifecycleAttach(arguments []RuntimeValue) (RuntimeValue, error) {
-	if len(arguments) != 5 {
-		return RuntimeValue{}, errors.New("lifecycle.attach expects 5 arguments")
+	if len(arguments) != 2 {
+		return RuntimeValue{}, errors.New("lifecycle.attach expects a value and AttachOptions")
 	}
 	value := arguments[0]
 	if runtimeMapContents(value).Kind() != Map || value.Kind() == AdapterBundle {
@@ -835,52 +761,66 @@ func lifecycleAttach(arguments []RuntimeValue) (RuntimeValue, error) {
 	if value.Metadata().lifecycleMetadata() != nil {
 		return RuntimeValue{}, errors.New("lifecycle.attach cannot replace existing lifecycle metadata")
 	}
-	eventValues := arguments[1]
+	options := runtimeNodeContents(arguments[1])
+	if err := checkRuntimeType(options, lifecycleOptionsType(), nil, make(map[string]bool)); err != nil {
+		return RuntimeValue{}, fmt.Errorf("lifecycle.attach options: %w", err)
+	}
+	lifecycle, err := checkedLifecycle(options)
+	if err != nil {
+		return RuntimeValue{}, err
+	}
+	value.Value.setLifecycleMetadata(lifecycle)
+	return value, nil
+}
+
+func checkedLifecycle(options RuntimeValue) (*Lifecycle, error) {
+	eventValues, _ := options.MapLookup("events")
+	priorityValue, _ := options.MapLookup("priority")
+	wait, _ := options.MapLookup("wait")
+	cleanupValues, _ := options.MapLookup("cleanup")
 	if (eventValues.Kind() != List && eventValues.Kind() != AdapterBundle) || len(eventValues.ListItems()) == 0 {
-		return RuntimeValue{}, errors.New("lifecycle.attach events must be a non-empty List")
+		return nil, errors.New("lifecycle.attach events must be a non-empty List")
 	}
 	lifecycle := &Lifecycle{Priority: 0}
 	for _, event := range eventValues.ListItems() {
 		if event.Kind() != String || !validLifecycleEvent(event.Value.Text) || event.Value.Text == phaseMain {
-			return RuntimeValue{}, errors.New("lifecycle.attach contains an invalid event")
+			return nil, errors.New("lifecycle.attach contains an invalid event")
 		}
 		if slices.Contains(lifecycle.Events, event.Value.Text) {
-			return RuntimeValue{}, fmt.Errorf("lifecycle.attach event %q is duplicated", event.Value.Text)
+			return nil, fmt.Errorf("lifecycle.attach event %q is duplicated", event.Value.Text)
 		}
 		lifecycle.Events = append(lifecycle.Events, event.Value.Text)
 	}
-	if arguments[2].Kind() != Integer {
-		return RuntimeValue{}, errors.New("lifecycle.attach priority must be an Integer")
+	if priorityValue.Kind() != Integer {
+		return nil, errors.New("lifecycle.attach priority must be an Integer")
 	}
-	priority, err := strconv.ParseInt(arguments[2].Value.Text, 10, 64)
+	priority, err := strconv.ParseInt(priorityValue.Value.Text, 10, 64)
 	if err != nil {
-		return RuntimeValue{}, errors.New("lifecycle.attach priority is outside the supported range")
+		return nil, errors.New("lifecycle.attach priority is outside the supported range")
 	}
 	lifecycle.Priority = priority
-	if arguments[3].Kind() != Bool {
-		return RuntimeValue{}, errors.New("lifecycle.attach wait must be a Bool")
+	if wait.Kind() != Bool {
+		return nil, errors.New("lifecycle.attach wait must be a Bool")
 	}
-	lifecycle.Wait = arguments[3].Value.Bool
-	if arguments[4].Kind() != List && arguments[4].Kind() != AdapterBundle {
-		return RuntimeValue{}, errors.New("lifecycle.attach cleanup must be a List")
+	lifecycle.Wait = wait.Value.Bool
+	if cleanupValues.Kind() != List && cleanupValues.Kind() != AdapterBundle {
+		return nil, errors.New("lifecycle.attach cleanup must be a List")
 	}
-	for _, cleanup := range arguments[4].ListItems() {
+	for _, cleanup := range cleanupValues.ListItems() {
 		if cleanup.Kind() != String {
-			return RuntimeValue{}, errors.New("lifecycle.attach cleanup must contain only Strings")
+			return nil, errors.New("lifecycle.attach cleanup must contain only Strings")
 		}
 		switch cleanup.Value.Text {
 		case cleanupBeforeNextRun, cleanupOnSuccess, cleanupOnFailure:
 		default:
-			return RuntimeValue{}, fmt.Errorf("lifecycle.attach has an unsupported cleanup policy %q", cleanup.Value.Text)
+			return nil, fmt.Errorf("lifecycle.attach has an unsupported cleanup policy %q", cleanup.Value.Text)
 		}
 		if slices.Contains(lifecycle.Cleanup, cleanup.Value.Text) {
-			return RuntimeValue{}, fmt.Errorf("lifecycle.attach cleanup policy %q is duplicated", cleanup.Value.Text)
+			return nil, fmt.Errorf("lifecycle.attach cleanup policy %q is duplicated", cleanup.Value.Text)
 		}
 		lifecycle.Cleanup = append(lifecycle.Cleanup, cleanup.Value.Text)
 	}
-	value.Value.setLifecycleMetadata(lifecycle)
-
-	return value, nil
+	return lifecycle, nil
 }
 
 func validateRuntimeMergeKeys(values []RuntimeValue, key string) error {
@@ -1106,6 +1046,10 @@ func equalRuntimeValues(left, right RuntimeValue) bool {
 }
 
 func mergeRuntimeValues(base, patch RuntimeValue, budgets ...*functionBudget) (RuntimeValue, error) {
+	return mergeWithPolicy(base, patch, true, budgets...)
+}
+
+func mergeWithPolicy(base, patch RuntimeValue, kubernetes bool, budgets ...*functionBudget) (RuntimeValue, error) {
 	var budget *functionBudget
 	if len(budgets) > 0 {
 		budget = budgets[0]
@@ -1124,11 +1068,11 @@ func mergeRuntimeValues(base, patch RuntimeValue, budgets ...*functionBudget) (R
 		return patch, nil
 	}
 	baseContents, patchContents := runtimeMapContents(base), runtimeMapContents(patch)
-	if err := validateMergeResourceGVK(baseContents, patchContents); err != nil {
+	if err := validateMergeResourceGVK(baseContents, patchContents); kubernetes && err != nil {
 		return RuntimeValue{}, err
 	}
 	if base.Kind() == Node && base.Base != nil {
-		merged, err := mergeRuntimeValues(*base.Base, patch, budget)
+		merged, err := mergeWithPolicy(*base.Base, patch, kubernetes, budget)
 		if err != nil {
 			return RuntimeValue{}, err
 		}
@@ -1147,7 +1091,7 @@ func mergeRuntimeValues(base, patch RuntimeValue, budgets ...*functionBudget) (R
 	}
 	switch baseContents.Kind() {
 	case Map:
-		if schema := runtimeSchemaType(baseContents); schema != nil {
+		if schema := runtimeSchemaType(baseContents); kubernetes && schema != nil {
 			if schema.TopologyError != "" {
 				return RuntimeValue{}, runtimeSchemaMergeError(baseContents, fmt.Errorf("invalid merge schema: %s", schema.TopologyError))
 			}
@@ -1182,11 +1126,8 @@ func mergeRuntimeValues(base, patch RuntimeValue, budgets ...*functionBudget) (R
 			}
 			index, exists := indices[override.Key]
 			if exists {
-				if override.Value.Kind() == Replacement {
-					if override.Value.Base == nil {
-						return RuntimeValue{}, errors.New("invalid replace expression")
-					}
-					replacement := *override.Value.Base
+				if override.Replace {
+					replacement := override.Value
 					existing := result.Map[index].Value
 					if (existing.Kind() == List || existing.Kind() == AdapterBundle) && (replacement.Kind() == List || replacement.Kind() == AdapterBundle) {
 						replacement.Value.Kind = existing.Kind()
@@ -1205,7 +1146,7 @@ func mergeRuntimeValues(base, patch RuntimeValue, budgets ...*functionBudget) (R
 					continue
 				}
 				existing := result.Map[index].Value
-				merged, err := mergeRuntimeValues(existing, override.Value, budget)
+				merged, err := mergeWithPolicy(existing, override.Value, kubernetes, budget)
 				if err != nil {
 					return RuntimeValue{}, fmt.Errorf("field %q: %w", override.Key, err)
 				}
@@ -1214,7 +1155,7 @@ func mergeRuntimeValues(base, patch RuntimeValue, budgets ...*functionBudget) (R
 
 				continue
 			}
-			if override.Value.Kind() == Replacement {
+			if override.Replace {
 				return RuntimeValue{}, fmt.Errorf("replace requires an existing field %q", override.Key)
 			}
 			indices[override.Key] = len(result.Map)
@@ -1231,19 +1172,21 @@ func mergeRuntimeValues(base, patch RuntimeValue, budgets ...*functionBudget) (R
 		if baseContents.Kind() != patchContents.Kind() && baseContents.Kind() == AdapterBundle {
 			patchContents.Value.Kind = AdapterBundle
 		}
-		if merged, handled, err := mergeKubernetesList(baseContents, patchContents, budget); handled || err != nil {
-			if err != nil {
-				return RuntimeValue{}, err
-			}
-			merged.Value.OmitSourceSnippet = baseContents.Metadata().OmitSourceSnippet || patchContents.Metadata().OmitSourceSnippet
-			merged.Value.setLifecycleMetadata(metadata)
-			merged.Value.SourceLocations = mergedOverrideSourceLocations(baseContents.Metadata(), patchContents.Metadata())
-			inheritRuntimeTypeProvenance(&merged, baseContents, patchContents)
-			if err := validateRuntimeInheritedConstraints(merged); err != nil {
-				return RuntimeValue{}, err
-			}
+		if kubernetes {
+			if merged, handled, err := mergeKubernetesList(baseContents, patchContents, budget); handled || err != nil {
+				if err != nil {
+					return RuntimeValue{}, err
+				}
+				merged.Value.OmitSourceSnippet = baseContents.Metadata().OmitSourceSnippet || patchContents.Metadata().OmitSourceSnippet
+				merged.Value.setLifecycleMetadata(metadata)
+				merged.Value.SourceLocations = mergedOverrideSourceLocations(baseContents.Metadata(), patchContents.Metadata())
+				inheritRuntimeTypeProvenance(&merged, baseContents, patchContents)
+				if err := validateRuntimeInheritedConstraints(merged); err != nil {
+					return RuntimeValue{}, err
+				}
 
-			return merged, nil
+				return merged, nil
+			}
 		}
 		replacement := patch
 		replacementContents := runtimeNodeContentsPointer(&replacement)
@@ -1619,6 +1562,10 @@ func inheritRuntimeTypeProvenance(value *RuntimeValue, base, patch RuntimeValue)
 	if value == nil {
 		return
 	}
+	value.constraintContext = base.constraintContext
+	if value.constraintContext == nil {
+		value.constraintContext = patch.constraintContext
+	}
 	inheritRuntimeSchemaProvenance(value, base, patch)
 	var origins []TypeProvenance
 	if base.Value.Typing != nil {
@@ -1641,7 +1588,7 @@ func validateRuntimeInheritedConstraints(value RuntimeValue) error {
 		if typeProvenanceCoveredByUnion(origin, value.Value.Typing.TypeProvenance) {
 			continue
 		}
-		if err := checkRuntimeType(value, origin.Type, origin.Types, make(map[string]bool)); err != nil {
+		if err := checkRuntimeType(value, origin.Type, origin.Types, make(map[string]bool), value.constraintContext); err != nil {
 			return fmt.Errorf("value does not satisfy its declared type: %w", err)
 		}
 	}

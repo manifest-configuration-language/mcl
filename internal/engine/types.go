@@ -80,6 +80,15 @@ func typeDefinitionsAST(module ModuleAST) (map[string]ResolvedType, error) {
 func collectTypeDefinitionsAST(module ModuleAST) (map[string]ResolvedType, error) {
 	types := make(map[string]ResolvedType)
 	for _, node := range module.Nodes {
+		if imp, ok := node.(*ImportDeclaration); ok && imp.ModulePath == "std:lifecycle" {
+			options := lifecycleOptionsType()
+			options.ConstraintIDs = []string{lifecycleOptionsConstraint}
+			types[imp.Name+".AttachOptions"] = options
+			types[imp.Name+".Event"] = lifecycleEvents()
+			types[imp.Name+".CleanupPolicy"] = lifecycleCleanup()
+		}
+	}
+	for _, node := range module.Nodes {
 		declaration, ok := node.(*TypeDeclaration)
 		if !ok || declaration == nil {
 			continue
@@ -93,7 +102,11 @@ func collectTypeDefinitionsAST(module ModuleAST) (map[string]ResolvedType, error
 		if declaration.TypeSpec == nil {
 			return nil, fmt.Errorf("line %d: type %q has no definition", declaration.Line, declaration.Name)
 		}
-		types[declaration.Name] = semanticTypeFromSyntax(*declaration.TypeSpec)
+		typ := semanticTypeFromSyntax(*declaration.TypeSpec)
+		if declaration.Constraint != "" {
+			typ.ConstraintIDs = []string{declaration.SourcePath + "#" + declaration.Name}
+		}
+		types[declaration.Name] = typ
 	}
 
 	return types, nil
@@ -239,7 +252,22 @@ func loadSchemaTypesWithFilesystem(typeExpr *ResolvedType, projectRoot, modulePa
 }
 
 func checkRuntimeType(value RuntimeValue, typeExpr ResolvedType, types map[string]ResolvedType, resolving map[string]bool, analyses ...*TypeAnalysisContext) error {
-	if err := checkRuntimeTypeValue(value, typeExpr, types, resolving, analyses...); err != nil {
+	err := checkRuntimeTypeValue(value, typeExpr, types, resolving, analyses...)
+	if err == nil && len(typeExpr.ConstraintIDs) > 0 {
+		var analysis *TypeAnalysisContext
+		if len(analyses) > 0 {
+			analysis = analyses[0]
+		}
+		if analysis == nil {
+			analysis = value.constraintContext
+		}
+		for _, id := range typeExpr.ConstraintIDs {
+			if err = analysis.validateConstraint(id, value); err != nil {
+				break
+			}
+		}
+	}
+	if err != nil {
 		metadata := value.Metadata()
 		if diagnostic, ok := SourceDiagnosticFromError(err); ok && diagnostic.Path == "" && diagnostic.Span.End <= diagnostic.Span.Start && len(diagnostic.Related) != 0 {
 			diagnostic.OmitSourceSnippet = diagnostic.OmitSourceSnippet || metadata.OmitSourceSnippet
@@ -377,6 +405,10 @@ func checkRuntimeTypeValue(value RuntimeValue, typeExpr ResolvedType, types map[
 				return errors.New("function signature cannot be checked")
 			}
 			for index, parameter := range typeExpr.Parameters {
+				optional := index < len(value.Lambda.Defaults) && value.Lambda.Defaults[index].Unit != nil
+				if parameter.Optional != optional || (optional && parameter.Name != value.Lambda.Parameters[index]) {
+					return fmt.Errorf("function parameter %d has an incompatible argument binding", index+1)
+				}
 				matches, known := staticTypeAssignable(parameter.Type, value.Lambda.Typing.ParameterTypes[index], types)
 				if !known || !matches {
 					return fmt.Errorf("function parameter %d does not match", index+1)

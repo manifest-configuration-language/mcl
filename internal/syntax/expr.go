@@ -26,6 +26,7 @@ func (base ExprBase) ExprSpan() SourceSpan { return base.Span }
 type ExprMapEntry struct {
 	Key     string
 	KeyExpr Expr
+	Replace bool
 	KeySpan SourceSpan
 	Value   Expr
 }
@@ -66,7 +67,8 @@ type EmptyMapExpr struct{ ExprBase }
 // ListExprはList expressionを表します。
 type ListExpr struct {
 	ExprBase
-	Items []Expr
+	Items     []Expr
+	ItemSpans []SourceSpan
 	// Spreads marks items whose List elements are appended to the containing List.
 	Spreads []bool
 }
@@ -83,16 +85,11 @@ type ReferenceExpr struct {
 	Name string
 }
 
-// OptionalReferenceExprはoptional reference expressionを表します。
-type OptionalReferenceExpr struct {
-	ExprBase
-	Path string
-}
-
 // PathExprはroot-relative path expressionを表します。
 type PathExpr struct {
 	ExprBase
-	Path string
+	Keys     []string
+	KeySpans []SourceSpan
 }
 
 // CallExprはfunction call expressionを表します。
@@ -122,7 +119,9 @@ type UnaryExpr struct {
 // IndexExprはindex access expressionを表します。
 type IndexExpr struct {
 	ExprBase
-	Base, Key Expr
+	Base, Key    Expr
+	Optional     bool
+	OperatorSpan SourceSpan
 }
 
 // LambdaExprはlambda expressionを表します。
@@ -146,6 +145,20 @@ type DeferredReferenceExpr struct {
 type ConditionalExpr struct {
 	ExprBase
 	Condition, Then, Else Expr
+	ElseSpan              SourceSpan
+}
+
+// MatchExpr is an exhaustive dispatch over a closed set of literal tags.
+type MatchExpr struct {
+	ExprBase
+	Subject *ReferenceExpr
+	Cases   []MatchCase
+}
+
+type MatchCase struct {
+	Tag     string
+	TagSpan SourceSpan
+	Body    Expr
 }
 
 // ForExprはfor expressionを表します。
@@ -172,7 +185,8 @@ type OverlayExpr struct {
 type RemovalExpr struct {
 	ExprBase
 	Base      Expr
-	Paths     []string
+	Paths     [][]string
+	KeySpans  [][]SourceSpan
 	PathSpans []SourceSpan
 }
 
@@ -186,7 +200,6 @@ func (*EmptyMapExpr) exprNode()          {}
 func (*ListExpr) exprNode()              {}
 func (*MapExpr) exprNode()               {}
 func (*ReferenceExpr) exprNode()         {}
-func (*OptionalReferenceExpr) exprNode() {}
 func (*PathExpr) exprNode()              {}
 func (*CallExpr) exprNode()              {}
 func (*BinaryExpr) exprNode()            {}
@@ -195,6 +208,7 @@ func (*IndexExpr) exprNode()             {}
 func (*LambdaExpr) exprNode()            {}
 func (*DeferredReferenceExpr) exprNode() {}
 func (*ConditionalExpr) exprNode()       {}
+func (*MatchExpr) exprNode()             {}
 func (*ForExpr) exprNode()               {}
 func (*NodeExpr) exprNode()              {}
 func (*OverlayExpr) exprNode()           {}
@@ -232,6 +246,11 @@ func WalkExpr(expression Expr, visit func(Expr)) {
 		children = []Expr{node.Target, node.Child}
 	case *ConditionalExpr:
 		children = []Expr{node.Condition, node.Then, node.Else}
+	case *MatchExpr:
+		children = append(children, node.Subject)
+		for _, arm := range node.Cases {
+			children = append(children, arm.Body)
+		}
 	case *ForExpr:
 		children = []Expr{node.Iterable, node.Body}
 	case *NodeExpr:
@@ -271,8 +290,6 @@ func isNilExpr(expression Expr) bool {
 		return expression == nil
 	case *ReferenceExpr:
 		return expression == nil
-	case *OptionalReferenceExpr:
-		return expression == nil
 	case *PathExpr:
 		return expression == nil
 	case *CallExpr:
@@ -288,6 +305,8 @@ func isNilExpr(expression Expr) bool {
 	case *DeferredReferenceExpr:
 		return expression == nil
 	case *ConditionalExpr:
+		return expression == nil
+	case *MatchExpr:
 		return expression == nil
 	case *ForExpr:
 		return expression == nil

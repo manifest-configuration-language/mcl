@@ -10,7 +10,7 @@ func TestProjectNamedArgumentLSPResolvesAndRenamesImportedParameter(t *testing.T
 	t.Parallel()
 
 	const source = "import \"./helpers.mcl\" as helpers\nemit helpers.service(name = \"api\")\n"
-	const targetSource = "export fn service(name: String) -> String = name\nlet local = service(name = \"local\")\n"
+	const targetSource = "export fn service(name: String = \"none\") -> String:\n  name\nlet local = service(name = \"local\")\n"
 	files := fstest.MapFS{
 		mainMCLPath:    {Data: []byte(source)},
 		helpersMCLPath: {Data: []byte(targetSource)},
@@ -23,14 +23,13 @@ func TestProjectNamedArgumentLSPResolvesAndRenamesImportedParameter(t *testing.T
 	}
 
 	parameterOffset := strings.Index(targetSource, "name:")
-	bodyOffset := strings.LastIndex(targetSource, "= name") + 2
 	positions := []struct {
 		name   string
 		params NavigationParams
 	}{
 		{name: "imported call", params: callParams},
 		{name: "parameter declaration", params: NavigationParams{Entrypoint: helpersMCLPath, Source: targetSource, Character: parameterOffset}},
-		{name: "parameter body reference", params: NavigationParams{Entrypoint: helpersMCLPath, Source: targetSource, Character: bodyOffset}},
+		{name: "parameter body reference", params: NavigationParams{Entrypoint: helpersMCLPath, Source: targetSource, Line: 1, Character: 2}},
 	}
 	for _, test := range positions {
 		t.Run(test.name, func(t *testing.T) {
@@ -71,8 +70,8 @@ func TestProjectNamedArgumentResolutionRejectsAmbiguousImportAlias(t *testing.T)
 	const source = "import \"./helpers.mcl\" as helpers\nimport \"./other.mcl\" as helpers\nemit helpers.service(name = \"api\")\n"
 	files := fstest.MapFS{
 		mainMCLPath:    {Data: []byte(source)},
-		helpersMCLPath: {Data: []byte("export fn service(name: String) -> String = name\n")},
-		"other.mcl":    {Data: []byte("export fn service(name: String) -> String = name\n")},
+		helpersMCLPath: {Data: []byte("export fn service(name: String = \"none\") -> String:\n  name\n")},
+		"other.mcl":    {Data: []byte("export fn service(name: String = \"none\") -> String:\n  name\n")},
 	}
 	callOffset := strings.LastIndex(source, "name =")
 	params := NavigationParams{Entrypoint: mainMCLPath, Source: source, Line: 2, Character: callOffset - strings.LastIndex(source[:callOffset], "\n") - 1}
@@ -88,7 +87,7 @@ func TestProjectNamedArgumentRenameFailsClosedOnInvalidProjectSource(t *testing.
 	t.Parallel()
 
 	const source = "import \"./helpers.mcl\" as helpers\nlet result = helpers.service(name = \"api\")\n"
-	const targetSource = "export fn service(name: String) -> String = name\n"
+	const targetSource = "export fn service(name: String = \"none\") -> String:\n  name\n"
 	files := fstest.MapFS{
 		mainMCLPath:    {Data: []byte(source)},
 		helpersMCLPath: {Data: []byte(targetSource)},

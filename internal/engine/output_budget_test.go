@@ -37,8 +37,9 @@ emit { escaped: s }
 			name: "deferred node and for comprehension repetition",
 			source: `let base = node:
   token: "abcdef0123456789"
-let repeated = for x in ["a", "b", "c", "d", "e", "f"]:
-  ref(base).token
+let repeated =
+  for x in ["a", "b", "c", "d", "e", "f"]:
+    ref(base).token
 emit base
 emit { values: repeated }
 `,

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/manifest-configuration-language/mcl/internal/project"
+	sourcepkg "github.com/manifest-configuration-language/mcl/internal/source"
 	"github.com/manifest-configuration-language/mcl/internal/syntax"
 	"github.com/manifest-configuration-language/mcl/pkg/mcl"
 	"go.lsp.dev/protocol"
@@ -103,7 +104,7 @@ func TestCollectSourceDiagnosticsFromJoinedErrors(t *testing.T) {
 	t.Parallel()
 	first := mcl.SourceDiagnosticError{Code: "MCL-ONE", Message: "first", Span: syntax.SourceSpan{Start: 1, End: 2}}
 	second := mcl.SourceDiagnosticError{Code: "MCL-TWO", Message: "second", Span: syntax.SourceSpan{Start: 3, End: 4}}
-	got := collectSourceDiagnostics(fmt.Errorf("wrapped: %w", errors.Join(first, second)))
+	got := sourcepkg.CollectDiagnostics(fmt.Errorf("wrapped: %w", errors.Join(first, second)))
 	if len(got) != 2 || got[0].Code != first.Code || got[1].Code != second.Code {
 		t.Fatalf("collected diagnostics = %#v, want both joined diagnostics in order", got)
 	}
@@ -514,12 +515,12 @@ func TestProtocolRenameFromNamedArgumentUpdatesParameterReferences(t *testing.T)
 	session.receive(t)
 
 	const uri = "file:///main.mcl"
-	const source = "fn render(name: String) -> String = name\nlet value = render(name = \"api\")\n"
-	session.send(t, `{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///main.mcl","version":1,"text":"fn render(name: String) -> String = name\nlet value = render(name = \"api\")\n"}}}`)
+	const source = "fn render(name: String = \"none\") -> String:\n  name\nlet value = render(name = \"api\")\n"
+	session.send(t, `{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///main.mcl","version":1,"text":"fn render(name: String = \"none\") -> String:\n  name\nlet value = render(name = \"api\")\n"}}}`)
 	session.receive(t)
-	line := source[strings.Index(source, "\n")+1:]
+	line := strings.Split(source, "\n")[2]
 	position := strings.Index(line, "name =") + 1
-	session.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"textDocument/rename","params":{"textDocument":{"uri":%q},"position":{"line":1,"character":%d},"newName":"containerName"}}`, uri, position))
+	session.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"textDocument/rename","params":{"textDocument":{"uri":%q},"position":{"line":2,"character":%d},"newName":"containerName"}}`, uri, position))
 	response := session.receive(t)
 	var result struct {
 		Result struct {
@@ -539,9 +540,9 @@ func TestProtocolRenameFromNamedArgumentUpdatesParameterReferences(t *testing.T)
 		t.Fatalf("rename returned %d edits, want declaration, body reference, and named argument: %s", len(edits), response)
 	}
 	wantStarts := map[location]bool{
-		{Line: 0, Character: strings.Index(source, "name:")}:                                  true,
-		{Line: 0, Character: strings.LastIndex(source[:strings.Index(source, "\n")], "name")}: true,
-		{Line: 1, Character: strings.Index(line, "name =")}:                                   true,
+		{Line: 0, Character: strings.Index(source, "name:")}: true,
+		{Line: 1, Character: 2}:                              true,
+		{Line: 2, Character: strings.Index(line, "name =")}:  true,
 	}
 	for _, edit := range edits {
 		if edit.NewText != "containerName" {
@@ -566,11 +567,11 @@ func TestProtocolDefinitionFromNamedArgumentTargetsParameter(t *testing.T) {
 	session.receive(t)
 
 	const uri = "file:///main.mcl"
-	const source = "fn render(name: String) -> String = name\nlet value = render(name = \"api\")\n"
-	session.send(t, `{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///main.mcl","version":1,"text":"fn render(name: String) -> String = name\nlet value = render(name = \"api\")\n"}}}`)
+	const source = "fn render(name: String = \"none\") -> String:\n  name\nlet value = render(name = \"api\")\n"
+	session.send(t, `{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///main.mcl","version":1,"text":"fn render(name: String = \"none\") -> String:\n  name\nlet value = render(name = \"api\")\n"}}}`)
 	session.receive(t)
-	callName := strings.Index(source[strings.Index(source, "\n")+1:], "name =")
-	session.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":%q},"position":{"line":1,"character":%d}}}`, uri, callName+1))
+	callName := strings.Index(strings.Split(source, "\n")[2], "name =")
+	session.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":%q},"position":{"line":2,"character":%d}}}`, uri, callName+1))
 	response := session.receive(t)
 	var result struct {
 		Result struct {
@@ -593,7 +594,7 @@ func TestProtocolDefinitionFromNamedArgumentTargetsParameter(t *testing.T) {
 func TestProtocolNamedArgumentFeaturesResolveImportedFunctionParameters(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	const helperSource = "export fn service(name: String, namespace: String) -> String = name\nlet local = service(name = \"local\", namespace = \"local\")\n"
+	const helperSource = "export fn service(name: String = \"none\", namespace: String = \"default\") -> String:\n  name\nlet local = service(name = \"local\", namespace = \"local\")\n"
 	const mainSource = "import \"./helpers.mcl\" as helpers\nlet result = helpers.service(name = \"api\", )\nemit result\n"
 	for path, source := range map[string]string{
 		"mcl.toml":    "",
@@ -866,7 +867,8 @@ func TestDiagnosticsBinaryUnionAndCoalesceParity(t *testing.T) {
 	}{
 		{
 			name: "same-binding union and coalesce",
-			source: `fn double(x: Int | Decimal) -> Int | Decimal = x + x
+			source: `fn double(x: Int | Decimal) -> Int | Decimal:
+  x + x
 let fallback: Int = 1 ?? "fallback"
 emit double(2)
 emit fallback
@@ -875,7 +877,8 @@ emit fallback
 		},
 		{
 			name: "independent union operands rejected",
-			source: `fn add(x: Int | Decimal, y: Int | Decimal) -> Int | Decimal = x + y
+			source: `fn add(x: Int | Decimal, y: Int | Decimal) -> Int | Decimal:
+  x + y
 emit add(1, 2.0)
 `,
 			wantDiag: true,

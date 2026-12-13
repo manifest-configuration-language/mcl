@@ -11,7 +11,7 @@ func TestNamedArgumentCompletionUsesImportedFunctionParameters(t *testing.T) {
 	const importerPath = "main.mcl"
 	const source = "import \"./helpers.mcl\" as helpers\nlet result = helpers.service(na)\n"
 	files := fstest.MapFS{
-		helpersMCLPath: {Data: []byte("export fn service(name: String, namespace: String) -> String = name\n")},
+		helpersMCLPath: {Data: []byte("export fn service(name: String = \"none\", namespace: String = \"default\") -> String:\n  name\n")},
 	}
 	line := "let result = helpers.service(na)"
 	items := CompletionsForProjectFS(CompletionParams{

@@ -23,6 +23,8 @@ type server struct {
 	renameIndex              *project.DependentMCLSourceIndex
 	semanticCache            *projectSemanticSnapshotCache
 	canWatchMCLFiles         bool
+	relativeWatchPatterns    bool
+	dependencyWatches        dependencyWatches
 	watchRegistrationPending bool
 	watchRegistered          bool
 	watchRegistrationGen     uint64
@@ -45,7 +47,7 @@ type requestSnapshotContextKey struct{}
 
 func isConcurrentReadOnlyMethod(method string) bool {
 	switch method {
-	case "textDocument/completion", "textDocument/definition", "textDocument/formatting", "textDocument/references", "textDocument/rename":
+	case "textDocument/hover", "textDocument/signatureHelp", "textDocument/codeAction", "textDocument/completion", "textDocument/definition", "textDocument/formatting", "textDocument/references", "textDocument/rename":
 		return true
 	default:
 		return false

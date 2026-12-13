@@ -70,12 +70,13 @@ func valueStringField(value Value, key string) (string, bool) {
 }
 
 type RuleFailure struct {
-	Rule       string
-	Expression string
-	Message    string
-	Line       int
-	Path       string
-	Span       SourceSpan
-	Actual     string
-	Target     string
+	Rule              string
+	Expression        string
+	Message           string
+	Line              int
+	Path              string
+	Span              SourceSpan
+	Actual            string
+	Target            string
+	OmitSourceSnippet bool
 }

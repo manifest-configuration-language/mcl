@@ -3,6 +3,7 @@ package engine
 import (
 	jsonv2 "encoding/json/v2"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -39,15 +40,41 @@ func diffSchemaResourceKey(value Value) string {
 	return apiVersion + "\x00" + kind
 }
 
+// Retain only list topology for GVKs in this Bundle, not the validators,
+// schema catalog, source documents or evaluation state.
+func evaluatedDiffSchemas(artifacts []Artifact, catalog map[customResourceDefinitionKey]crdVersionSchema) map[string]*bundleDiffSchema {
+	if len(catalog) == 0 {
+		return nil
+	}
+	result := make(map[string]*bundleDiffSchema)
+	for _, artifact := range artifacts {
+		key := diffSchemaResourceKey(artifact.Value)
+		if _, exists := result[key]; exists {
+			continue
+		}
+		apiVersion, kind, _ := strings.Cut(key, "\x00")
+		group, version, ok := strings.Cut(apiVersion, "/")
+		if !ok {
+			continue
+		}
+		schema, exists := catalog[customResourceDefinitionKey{group: group, version: version, kind: kind}]
+		if exists && schema.served && schema.structural != nil {
+			result[key] = bundleDiffSchemaFromStructural(schema.structural)
+		}
+	}
+	return result
+}
+
 func bundleDiffSchemas(bundle Bundle, kubernetesVersion string) (map[string]*bundleDiffSchema, error) {
 	schemas := make(map[string]*bundleDiffSchema)
+	maps.Copy(schemas, bundle.diffSchemas)
 	for _, artifact := range bundle.Artifacts {
 		value := nodeContents(artifact.Value)
 		kind, _ := diffMapString(value, "kind")
 		if kind != kindCustomResourceDefinition {
 			continue
 		}
-		if err := addCustomResourceDiffSchemas(schemas, value); err != nil {
+		if err := addCustomResourceDiffSchemas(schemas, bundle.diffSchemas, value); err != nil {
 			return nil, err
 		}
 	}
@@ -75,7 +102,7 @@ func bundleDiffSchemas(bundle Bundle, kubernetesVersion string) (map[string]*bun
 	return schemas, nil
 }
 
-func addCustomResourceDiffSchemas(schemas map[string]*bundleDiffSchema, crd Value) error {
+func addCustomResourceDiffSchemas(schemas, evaluated map[string]*bundleDiffSchema, crd Value) error {
 	spec, exists := diffMapValue(crd, "spec")
 	if !exists {
 		return nil
@@ -96,6 +123,9 @@ func addCustomResourceDiffSchemas(schemas map[string]*bundleDiffSchema, crd Valu
 		versionSchema, hasSchema := diffMapValue(versionEntry, "schema")
 		openAPISchema, hasOpenAPISchema := diffMapValue(versionSchema, "openAPIV3Schema")
 		if !hasSchema || !hasOpenAPISchema {
+			continue
+		}
+		if _, ok := evaluated[group+"/"+version+"\x00"+kind]; ok {
 			continue
 		}
 		document, err := diffValueAsJSON(openAPISchema)

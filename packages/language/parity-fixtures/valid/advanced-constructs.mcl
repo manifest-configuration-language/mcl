@@ -1,0 +1,19 @@
+type Container = {name: String}
+type External = schema("./schema.json")
+
+fn resourceName(name: String) -> String:
+  "app-" + name
+
+let names =
+  - "api"
+  - "worker"
+
+let labels =
+  "app.kubernetes.io/name": resourceName("api")
+
+emit names
+emit labels
+validate descendants by type Container using rules.container
+validate descendants where fn(value) => value.name == "api" using rules.named
+validate descendants by schema Container using rules.schemaCheck
+validate descendants by type Int minMatches 0 using rules.minimum
