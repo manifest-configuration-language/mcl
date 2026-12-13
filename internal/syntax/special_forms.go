@@ -24,15 +24,41 @@ func markReplacements(patch *MapExpr) error {
 			return syntaxDiagnostic(errors.New("replace expects one positional value"), call.Span)
 		}
 		entry.Replace = true
+		entry.ReplaceDelimiters = call.Delimiters
 		entry.Value = call.Arguments[0]
 	}
 	return nil
 }
 
-func visitExpressions(module ModuleAST, visit func(Expr)) {
+func validateSpecialForms(module ModuleAST) error {
+	var err error
+	bind := func(name string, span SourceSpan) {
+		if name == "replace" && err == nil {
+			err = syntaxDiagnostic(errors.New("replace is reserved for with: entries"), span)
+		}
+	}
+	visit := func(expr Expr) {
+		WalkExpr(expr, func(x Expr) {
+			switch node := x.(type) {
+			case *ReferenceExpr:
+				if node.Name == "replace" && err == nil {
+					err = syntaxDiagnostic(errors.New("replace(value) is only valid as an entry in a with: patch"), node.Span)
+				}
+			case *LambdaExpr:
+				for i, name := range node.Parameters {
+					bind(name, node.ParameterSpans[i])
+				}
+			case *ForExpr:
+				bind(node.Variable, node.VariableSpan)
+			}
+		})
+	}
 	for _, decl := range module.Nodes {
 		switch d := decl.(type) {
+		case *ImportDeclaration:
+			bind(d.Name, d.NameSpan)
 		case *LetDeclaration:
+			bind(d.Name, d.NameSpan)
 			visit(d.Expression)
 		case *EmitStatement:
 			visit(d.Expression)
@@ -41,29 +67,25 @@ func visitExpressions(module ModuleAST, visit func(Expr)) {
 			visit(d.RuleExpr)
 			visit(d.QueryWhere)
 		case *FunctionDeclaration:
-			for _, p := range d.Function.Parameters {
-				visit(p.Default)
+			bind(d.Name, d.NameSpan)
+			for _, param := range d.Function.Parameters {
+				bind(param.Name, param.Span)
+				visit(param.Default)
 			}
 			for _, local := range d.Function.Locals {
+				bind(local.Name, local.NameSpan)
 				visit(local.Expression)
 			}
 			visit(d.Function.Expression)
 		case *RuleDeclaration:
+			bind(d.Name, d.NameSpan)
+			for _, param := range d.Rule.Parameters {
+				bind(param.Name, param.Span)
+			}
 			for _, r := range d.Rule.Requirements {
 				visit(r.Expression)
 			}
 		}
 	}
-}
-
-func validateSpecialForms(module ModuleAST) error {
-	var err error
-	visitExpressions(module, func(expr Expr) {
-		WalkExpr(expr, func(x Expr) {
-			if ref, ok := x.(*ReferenceExpr); ok && ref.Name == "replace" && err == nil {
-				err = syntaxDiagnostic(errors.New("replace(value) is only valid as an entry in a with: patch"), ref.Span)
-			}
-		})
-	})
 	return err
 }

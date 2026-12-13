@@ -290,6 +290,9 @@ func typeReferenceNames(typeExpr ResolvedType) []string {
 	if typeExpr.Name != "" {
 		result = append(result, referenceRoot(typeExpr.Name))
 	}
+	for _, arg := range typeExpr.Arguments {
+		result = append(result, typeReferenceNames(arg)...)
+	}
 	for _, option := range typeExpr.Options {
 		result = append(result, typeReferenceNames(option)...)
 	}
@@ -626,14 +629,6 @@ func evaluateModuleASTRuntime(module ModuleAST, state *EvaluationState, entry bo
 				if err := validateBooleanExprSelector(declaration.QueryWhere, state.StaticTypes, state.Types); err != nil {
 					return nil, nil, sourceDiagnostic(declaration.SourcePath, declaration.QueryWhere.ExprSpan(), err)
 				}
-				queryType, known, err := inferStaticExprType(declaration.QueryWhere, state.StaticTypes, state.Types)
-				if err != nil || !known {
-					if err == nil {
-						err = errors.New("validation selector type is unknown")
-					}
-
-					return nil, nil, sourceDiagnostic(declaration.SourcePath, declaration.QueryWhere.ExprSpan(), err)
-				}
 				queryExpression, supported, err := typedExpressionFromExpr(declaration.QueryWhere, state)
 				if err != nil || !supported {
 					if err == nil {
@@ -646,9 +641,11 @@ func evaluateModuleASTRuntime(module ModuleAST, state *EvaluationState, entry bo
 				if err != nil {
 					return nil, nil, err
 				}
-				if queryType.Name == typeFunction {
-					validation.QueryWhere = &queryValue
+				if queryValue.Lambda == nil {
+					return nil, nil, sourceDiagnostic(declaration.SourcePath, declaration.QueryWhere.ExprSpan(), typeDiagnostic(errors.New("selector must be a one-argument function")))
 				}
+				validation.SelectorSpan = declaration.QueryWhere.ExprSpan()
+				validation.QueryWhere = &queryValue
 			}
 			bundle.PendingValidations = append(bundle.PendingValidations, validation)
 		default:

@@ -113,3 +113,42 @@ func selectValue(base, key RuntimeValue, optional, optionalField bool) (RuntimeV
 	selected.shortCircuited = false
 	return selected, err
 }
+
+// Keep decoded keys together with the per-segment source locations throughout
+// static analysis, eager evaluation and deferred reference resolution.
+type removalKey struct {
+	name string
+	span SourceSpan
+}
+
+func (k removalKey) failure(err error) error {
+	return sourceDiagnostic("", k.span, typeDiagnostic(err))
+}
+
+func removalPaths(expr *RemovalExpr) [][]removalKey {
+	paths := make([][]removalKey, len(expr.Paths))
+	for i, path := range expr.Paths {
+		paths[i] = make([]removalKey, len(path))
+		for j, name := range path {
+			span := expr.Span
+			if i < len(expr.KeySpans) && j < len(expr.KeySpans[i]) {
+				span = expr.KeySpans[i][j]
+			} else if i < len(expr.PathSpans) {
+				span = expr.PathSpans[i]
+			}
+			paths[i][j] = removalKey{name: name, span: span}
+		}
+	}
+	return paths
+}
+
+func referenceFieldSpan(span SourceSpan, name, rest, field string, spans []SourceSpan, depth int) SourceSpan {
+	if depth < len(spans) {
+		return spans[depth]
+	}
+	if span.End-span.Start != len(name) {
+		return span
+	}
+	start := span.Start + len(name) - len(rest)
+	return SourceSpan{Start: start, End: start + len(field)}
+}

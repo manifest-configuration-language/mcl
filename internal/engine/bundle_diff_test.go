@@ -106,6 +106,16 @@ func TestDiffCatalogAndInlineTopology(t *testing.T) {
 			t.Fatalf("reorder inline=%v: %+v %v", inline, changes, err)
 		}
 	}
+	portChange := evaluate(false, true, 82, "[a,b]")
+	single, err := DiffBundles(left, portChange)
+	if err != nil || len(single) != 1 || !strings.Contains(single[0].Path, "/backends/@map/") || !strings.HasSuffix(single[0].Path, "/port") {
+		t.Fatalf("map port change: %+v %v", single, err)
+	}
+	incompatible := evaluate(false, true, 80, "[a,b]")
+	incompatible.diffSchemas["example.test/v1\x00Widget"].properties["spec"].properties["backends"].listMapKeys = []string{"port"}
+	if positional, err := DiffBundles(left, incompatible); err != nil || len(positional) == 0 || strings.Contains(positional[0].Path, "/@map/") {
+		t.Fatalf("incompatible list keys must use positions: %+v %v", positional, err)
+	}
 	right := evaluate(false, true, 82, "[b,a]")
 	changes, err := DiffBundles(left, right)
 	if err != nil || len(changes) != 2 || !strings.Contains(changes[0].Path, "/backends/@map/") || !strings.HasSuffix(changes[0].Path, "/port") || changes[1].Path != "/spec/flags" {

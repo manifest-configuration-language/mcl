@@ -260,7 +260,7 @@ func lowerTypedNode(unit *typedUnit, expression Expr, inferred ResolvedType, con
 		if node.Name == "" {
 			return typedNode{}, false
 		}
-		return typedNode{kind: typedExpressionReference, span: node.Span, text: node.Name, nullableFields: declaredOptionals(node.Name, context.staticTypes, context.types)}, true
+		return typedNode{kind: typedExpressionReference, span: node.Span, fieldSpans: slices.Clone(node.FieldSpans), text: node.Name, nullableFields: declaredOptionals(node.Name, context.staticTypes, context.types)}, true
 	}
 	inferredType, ok := typedScalarTypeFromTypeExpr(inferred)
 	if !ok {
@@ -776,7 +776,7 @@ func typeGenericLambdaBodyToUnit(unit *typedUnit, expression Expr, context typed
 			return 0, ResolvedType{}, false
 		}
 
-		return unit.addNode(typedNode{kind: typedExpressionReference, span: node.Span, resolvedType: variable, text: node.Name, genericVariable: variable.Name}), variable, true
+		return unit.addNode(typedNode{kind: typedExpressionReference, span: node.Span, fieldSpans: slices.Clone(node.FieldSpans), resolvedType: variable, text: node.Name, genericVariable: variable.Name}), variable, true
 	default:
 		return 0, ResolvedType{}, false
 	}
@@ -890,7 +890,7 @@ func typeCallExpression(unit *typedUnit, expression Expr, inferred ResolvedType,
 
 	return typedNode{
 		kind: typedExpressionCall, span: expression.ExprSpan(), callee: childRef(calleeID), args: arguments,
-		argNames: slices.Clone(node.ArgumentNames),
+		argNames: slices.Clone(node.ArgumentNames), argSpans: argumentSpans(node),
 	}, true
 }
 
@@ -926,7 +926,7 @@ func typeBuiltinCallExpression(unit *typedUnit, expression Expr, inferred Resolv
 
 	return typedNode{
 		kind: typedExpressionCall, span: expression.ExprSpan(), resolvedType: inferred, builtinID: builtinID(item.name),
-		callee: childRef(calleeID), args: arguments, argNames: slices.Clone(node.ArgumentNames),
+		callee: childRef(calleeID), args: arguments, argNames: slices.Clone(node.ArgumentNames), argSpans: argumentSpans(node),
 	}, true
 }
 
@@ -1011,7 +1011,7 @@ func typeRemovalExpression(unit *typedUnit, expression Expr, context typedEvalua
 		return typedNode{}, false
 	}
 
-	return typedNode{kind: typedExpressionRemoval, span: expression.ExprSpan(), operand: childRef(baseID), removalPaths: slices.Clone(node.Paths)}, true
+	return typedNode{kind: typedExpressionRemoval, span: expression.ExprSpan(), operand: childRef(baseID), removalPaths: removalPaths(node)}, true
 }
 
 func typePrimitiveConditionalExpression(unit *typedUnit, expression Expr, inferred ResolvedType, context typedEvaluationContext) (typedNode, bool) {

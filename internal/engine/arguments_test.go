@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -80,5 +81,84 @@ emit nullable()
 	}
 	if a := result.Bundle.Artifacts; len(a) != 3 || a[0].Value.Text != "7" || a[1].Value.Kind != Null || a[2].Value.Text != "fallback" {
 		t.Fatalf("explicit arguments: %+v", a)
+	}
+}
+
+func TestRuntimeBindingPreservesDeferredArgumentSpan(t *testing.T) {
+	t.Parallel()
+	for _, callee := range []RuntimeValue{
+		{Value: runtimeValueData{Kind: Function, Text: fnLen}},
+		{Value: runtimeValueData{Kind: Function}, Lambda: &typedLambda{Parameters: []string{"value"}}},
+	} {
+		continuation := &runtimeCallContinuation{
+			Callee: callee, Arguments: []RuntimeValue{{Value: runtimeValueData{Kind: String, Text: "not-a-diagnostic"}}}, Names: []string{"typo"},
+			SourcePath: "caller.mcl", Span: SourceSpan{Start: 5, End: 40}, ArgSpans: []SourceSpan{{Start: 9, End: 13}},
+		}
+		_, err := resolveRuntimeCallContinuation(continuation, &EvaluationState{}, func(*RuntimeValue) error { return nil })
+		d, ok := SourceDiagnosticFromError(err)
+		if !ok || d.Span != continuation.ArgSpans[0] || d.Path != continuation.SourcePath || d.Code != "MCL-TYPE" || !strings.Contains(d.Message, "unknown argument") || strings.Contains(d.Message, "not-a-diagnostic") {
+			t.Fatalf("deferred call returned %+v / %v", d, err)
+		}
+	}
+}
+
+func TestImportedCallBindingAndOptionalContract(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "helpers.mcl"), []byte("export fn withDefault(a: String, b: String = a) -> String:\n  a + b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "import \"./helpers.mcl\" as helpers\nlet f = helpers.withDefault\n"
+	for _, tc := range []struct{ expr, want string }{
+		{`emit f("A")`, "AA"},
+		{`emit helpers.withDefault("A", b = "B")`, "AB"},
+		{`emit f("A", typo = "B")`, "typo"},
+		{`emit helpers.withDefault("A", typo = "B")`, "typo"},
+		{"let g: Function<String, String, String> = f\nemit g(\"A\", \"B\")", "reject"},
+	} {
+		source := prefix + tc.expr + "\n"
+		out, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "main.mcl"), Source: &source}})
+		switch tc.want {
+		case "typo":
+			d, ok := SourceDiagnosticFromError(err)
+			if !ok || d.Code != "MCL-TYPE" || source[d.Span.Start:d.Span.End] != "typo" || !strings.Contains(d.Message, "unknown argument") {
+				t.Errorf("%s: %+v %v", tc.expr, d, err)
+			}
+		case "reject":
+			if err == nil {
+				t.Error("function type assignment erased named defaults")
+			}
+		default:
+			if err != nil || len(out.Bundle.Artifacts) != 1 || out.Bundle.Artifacts[0].Value.Text != tc.want {
+				t.Errorf("%s: %+v %v", tc.expr, out.Bundle.Artifacts, err)
+			}
+		}
+	}
+}
+
+func TestFunctionUnionAgreesOnSlots(t *testing.T) {
+	t.Parallel()
+	m, err := ParseAST(`emit apply("a", c = "C")`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := m.Nodes[0].(*EmitStatement).Expression
+	str := ResolvedType{Name: typeString}
+	signature := func(second, third string) ResolvedType {
+		return ResolvedType{Name: typeFunction, Parameters: []FunctionTypeParameter{{Name: "a", Type: str}, {Name: second, Type: str, Optional: true}, {Name: third, Type: str, Optional: true}}, ReturnType: &str}
+	}
+	for _, tc := range []struct {
+		other   ResolvedType
+		wantErr bool
+	}{{signature("d", "c"), false}, {signature("c", "d"), true}} {
+		bindings := map[string]TypeAnalysis{"apply": {Type: ResolvedType{Options: []ResolvedType{signature("b", "c"), tc.other}}}}
+		_, known, err := inferStaticExprCall(call, bindings, nil)
+		if tc.wantErr {
+			if err == nil || !strings.Contains(err.Error(), "different parameter slots") {
+				t.Errorf("disagreeing slots: %v", err)
+			}
+		} else if !known || err != nil {
+			t.Errorf("equivalent slots: known=%v, err=%v", known, err)
+		}
 	}
 }

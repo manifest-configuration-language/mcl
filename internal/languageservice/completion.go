@@ -96,6 +96,9 @@ func complete(ctx context.Context, source string, position Position, projectRoot
 		start--
 	}
 	prefix := string(runes[start:end])
+	if fields := literalSelectorItems(lines, position.Line, runes, start, end); len(fields) > 0 {
+		return fields
+	}
 	if matches := matchCaseItems(lines, position.Line, string(runes[:end])); len(matches) > 0 {
 		return matches
 	}
@@ -123,12 +126,20 @@ func complete(ctx context.Context, source string, position Position, projectRoot
 				rootStart--
 			}
 			name := string(runes[rootStart : start-1])
+			var base syntax.Expr
 			if name != "" && !strings.HasPrefix(name, ".") {
-				ref := &syntax.ReferenceExpr{ExprBase: syntax.ExprBase{Span: syntax.SourceSpan{Start: offset - len(prefix) - len(name) - 1, End: offset - len(prefix) - 1}}, Name: name}
-				if fields := engine.ReferenceFields(parsed.Module, ref); fields != nil {
+				base = &syntax.ReferenceExpr{ExprBase: syntax.ExprBase{Span: syntax.SourceSpan{Start: offset - len(prefix) - len(name) - 1, End: offset - len(prefix) - 1}}, Name: name}
+			}
+			VisitModuleExpressions(parsed.Module, func(expr syntax.Expr) {
+				if index, ok := expr.(*syntax.IndexExpr); ok && index.Key.ExprSpan().Start == offset-len(prefix) {
+					base = index.Base
+				}
+			})
+			if base != nil {
+				if fields := engine.ReferenceFields(parsed.Module, base); fields != nil {
 					var members []CompletionItem
 					for _, field := range fields {
-						if strings.HasPrefix(field.Name, prefix) {
+						if strings.HasPrefix(field.Name, prefix) && IsMCLIdentifier(field.Name) {
 							members = append(members, CompletionItem{Label: field.Name, Kind: 10, Detail: completionTypeName(field.Type)})
 						}
 					}
@@ -600,6 +611,58 @@ func matchCaseItems(lines []string, line int, before string) []CompletionItem {
 				insert = strings.TrimPrefix(insert, "\"")
 			}
 			items = append(items, CompletionItem{Label: tag, InsertText: insert, Detail: "未処理のケース", Kind: 12})
+		}
+	})
+	return items
+}
+
+// Fill the selector with a non-identifier literal so it remains an IndexExpr.
+// Do not suggest a field for a list literal or an arbitrary computed key.
+func literalSelectorItems(lines []string, line int, runes []rune, start, end int) []CompletionItem {
+	before := string(runes[:start])
+	quoted := strings.HasSuffix(before, "[\"")
+	if !quoted && (!strings.HasSuffix(before, "[") || start != end) {
+		return nil
+	}
+	const marker = "__mcl.key.completion__"
+	tail := string(runes[end:])
+	closing := "]"
+	if quoted && strings.HasPrefix(tail, "\"") {
+		tail = tail[1:]
+	}
+	if strings.HasPrefix(tail, "]") {
+		closing = ""
+		tail = tail[1:]
+	}
+	candidate := slices.Clone(lines)
+	candidate[line] = strings.TrimSuffix(before, "\"") + strconv.Quote(marker) + "]" + tail
+	module, err := syntax.ParseAST(strings.Join(candidate, "\n"))
+	if err != nil {
+		return nil
+	}
+	var items []CompletionItem
+	VisitModuleExpressions(module, func(expr syntax.Expr) {
+		index, ok := expr.(*syntax.IndexExpr)
+		if !ok {
+			return
+		}
+		key, ok := index.Key.(*syntax.StringExpr)
+		if !ok || key.Value != marker {
+			return
+		}
+		for _, field := range engine.ReferenceFields(module, index.Base) {
+			if !strings.HasPrefix(field.Name, string(runes[start:end])) {
+				continue
+			}
+			insert := strconv.Quote(field.Name)
+			if quoted {
+				insert = insert[1:]
+				if end < len(runes) && runes[end] == '"' {
+					insert = strings.TrimSuffix(insert, "\"")
+					closing = ""
+				}
+			}
+			items = append(items, CompletionItem{Label: field.Name, InsertText: insert + closing, Kind: 10, Detail: completionTypeName(field.Type)})
 		}
 	})
 	return items

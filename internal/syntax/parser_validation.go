@@ -72,17 +72,18 @@ func (p *Parser) validation(line sourceToken, tokens []sourceToken) (*ValidateSt
 		if len(args) < 2 {
 			return nil, bad
 		}
-		if len(args) >= 4 && p.headerWord(args[len(args)-2:], "minMatches") == 0 && p.sourceTokenLexemeText(args[len(args)-3]) != "." {
-			n := args[len(args)-1]
-			minimum, err := strconv.Atoi(p.sourceTokenLexemeText(n))
-			if n.lexeme.kind != sourceLexemeNumber || err != nil || minimum < 0 || minimum > maxIterations {
-				return nil, syntaxDiagnostic(fmt.Errorf("descendants minMatches must be between 0 and %d", maxIterations), n.span)
+		// Parse only a trailing count. A lambda can refer to fields or variables
+		// called minMatches, including in arithmetic expressions.
+		if at := p.headerWord(args, "minMatches"); at >= 2 && (at == len(args)-2 || at == len(args)-3 && p.sourceTokenLexemeText(args[at+1]) == "-") {
+			count := tokenRange(args[at+1:])
+			minimum, err := strconv.Atoi(p.source[count.Start:count.End])
+			if args[at+1].lexeme.kind != sourceLexemeNumber || err != nil || minimum < 0 || minimum > maxIterations {
+				return nil, syntaxDiagnostic(fmt.Errorf("descendants minMatches must be between 0 and %d", maxIterations), count)
 			}
-			v.QueryMinMatches, v.QueryMinMatchesSet = minimum, minimum != 1
-			if !v.QueryMinMatchesSet {
-				v.QueryMinMatches = 0
+			if minimum != 1 {
+				v.QueryMinMatches, v.QueryMinMatchesSet = minimum, true
 			}
-			args = args[:len(args)-2]
+			args = args[:at]
 		}
 		switch p.sourceTokenLexemeText(args[0]) {
 		case "by":

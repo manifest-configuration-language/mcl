@@ -4,6 +4,11 @@ import "testing"
 
 func TestSuggestSyntaxFix(t *testing.T) {
 	for _, tt := range []struct{ source, want string }{
+		{"let a =\n  key(label(\")\")): 4 # keep\n", "let a =\n  [label(\")\")]: 4 # keep\n"},
+		{"let a = {key(q.name): 1}\n", "let a = {[q.name]: 1}\n"},
+		{"emit x\nvalidate x using r # keep\n", "emit x\nvalidate value x using r # keep\n"},
+		{"emit x\nvalidate each descendants(output, List<mod.Name>) using mod.r\n", "emit x\nvalidate descendants by type List<mod.Name> using mod.r\n"},
+		{"emit x\nvalidate each descendants(output, where = fn(x) => true) using r\n", ""},
 		{"fn id(x: Int) -> Int = x # result\nemit id(1)\n", "fn id(x: Int) -> Int:\n  x # result\nemit id(1)\n"},
 		{"export fn id(x: Int) -> Int = # result\n  x\n", "export fn id(x: Int) -> Int: # result\n  x\n"},
 		{"fn id(x: Int) -> Int =\r\n  x\r\n", "fn id(x: Int) -> Int:\r\n  x\r\n"},

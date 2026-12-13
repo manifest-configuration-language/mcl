@@ -1,0 +1,31 @@
+let nodePort = node:
+  port: 80
+let resource = node:
+  ports:
+    - nodePort
+let patched = resource with:
+  ports: replace([])
+  spec: {nested: replace(1)}
+  metadata:
+    name: replace(
+      "new",
+    )
+let label =
+  replace: "a"
+  ref: "b"
+let value = ref(
+  resource,
+  nodePort,
+).port
+let another = ref(resource, nodePort)
+let single = ref(nodePort)
+emit label.replace
+emit node:
+  value: value
+emit each patched with:
+  ports: []
+emit resource without:
+  - .ports
+emit foo(
+  # argument placeholder
+)

@@ -37,7 +37,7 @@ func (unit *typedUnit) evaluateCall(node *typedNode, context typedEvaluationCont
 	if callee.Rule != nil {
 		ordered, _, err := functionCallRuntimeArguments(callee.Rule.Parameters(), arguments, node.argNames)
 		if err != nil {
-			return RuntimeValue{}, sourceDiagnostic(context.sourcePath, node.span, err)
+			return RuntimeValue{}, bindingDiagnostic(context.sourcePath, node.span, node.argSpans, err)
 		}
 		if len(ordered) != 1 {
 			return RuntimeValue{}, sourceDiagnostic(context.sourcePath, node.span, errors.New("rule call expects exactly one argument"))
@@ -53,6 +53,7 @@ func (unit *typedUnit) evaluateCall(node *typedNode, context typedEvaluationCont
 			Value: runtimeValueData{Kind: Null, Span: node.span, SourcePath: context.sourcePath},
 			Deferred: &typedContinuation{Call: &runtimeCallContinuation{
 				Callee: callee, Arguments: slices.Clone(arguments), Names: slices.Clone(node.argNames),
+				SourcePath: context.sourcePath, Span: node.span, ArgSpans: slices.Clone(node.argSpans),
 			}},
 		}, nil
 	}
@@ -65,7 +66,7 @@ func (unit *typedUnit) evaluateCall(node *typedNode, context typedEvaluationCont
 	if callee.Lambda != nil {
 		result, err := callRuntimeLambda(callee, arguments, node.argNames, state)
 		if err != nil {
-			return RuntimeValue{}, err
+			return RuntimeValue{}, bindingDiagnostic(context.sourcePath, node.span, node.argSpans, err)
 		}
 
 		calleeReference := RuntimeValue{Value: runtimeValueData{Span: calleeSpan, SourcePath: context.sourcePath}}
@@ -79,7 +80,7 @@ func (unit *typedUnit) evaluateCall(node *typedNode, context typedEvaluationCont
 		}
 		result, err := callRuntimeStandard(callee.Value.Text, arguments, node.argNames, state)
 		if err != nil {
-			return RuntimeValue{}, err
+			return RuntimeValue{}, bindingDiagnostic(context.sourcePath, node.span, node.argSpans, err)
 		}
 
 		calleeReference := RuntimeValue{Value: runtimeValueData{Span: calleeSpan, SourcePath: context.sourcePath}}
@@ -201,6 +202,7 @@ func (unit *typedUnit) evaluate(id ExprID, context typedEvaluationContext) (Runt
 		}
 		for depth := 0; rest != ""; depth++ {
 			field, remaining, found := strings.Cut(rest, ".")
+			keySpan := referenceFieldSpan(node.span, node.text, rest, field, node.fieldSpans, depth)
 			if !found {
 				rest = ""
 			} else {
@@ -210,11 +212,11 @@ func (unit *typedUnit) evaluate(id ExprID, context typedEvaluationContext) (Runt
 			optionalField := depth < len(node.nullableFields) && node.nullableFields[depth]
 			if resolved.IsDeferred() {
 				key := RuntimeValue{Value: runtimeValueData{Kind: String, Text: field}}
-				resolved = RuntimeValue{Value: runtimeValueData{Kind: Null, Span: node.span, SourcePath: context.sourcePath}, Deferred: &typedContinuation{Index: &typedIndexContinuation{Base: resolved, Key: key, OptionalField: optionalField, SourcePath: context.sourcePath, Span: node.span}}}
+				resolved = RuntimeValue{Value: runtimeValueData{Kind: Null, Span: node.span, SourcePath: context.sourcePath}, Deferred: &typedContinuation{Index: &typedIndexContinuation{Base: resolved, Key: key, KeySpan: keySpan, OptionalField: optionalField, SourcePath: context.sourcePath, Span: node.span}}}
 				continue
 			}
 			if resolved.Kind() != Map {
-				return RuntimeValue{}, sourceDiagnostic(context.sourcePath, node.span, fmt.Errorf("cannot select field %q from a non-map value", field))
+				return RuntimeValue{}, sourceDiagnostic(context.sourcePath, keySpan, fmt.Errorf("cannot select field %q from a non-map value", field))
 			}
 			selected, found := resolved.MapLookup(field)
 			if !found && optionalField {
@@ -222,7 +224,7 @@ func (unit *typedUnit) evaluate(id ExprID, context typedEvaluationContext) (Runt
 				continue
 			}
 			if !found {
-				return RuntimeValue{}, sourceDiagnostic(context.sourcePath, node.span, fmt.Errorf("field %q does not exist", field))
+				return RuntimeValue{}, sourceDiagnostic(context.sourcePath, keySpan, fmt.Errorf("field %q does not exist", field))
 			}
 			resolved = selected
 		}
@@ -295,7 +297,7 @@ func (unit *typedUnit) evaluate(id ExprID, context typedEvaluationContext) (Runt
 		}
 		if base.IsDeferred() {
 			return RuntimeValue{Value: runtimeValueData{Kind: Null, Span: node.span, SourcePath: context.sourcePath}, Deferred: &typedContinuation{Index: &typedIndexContinuation{
-				Base: base, KeyExpression: typedExpressionRef{Unit: unit, ID: node.right.id}, Frame: context.captureRuntimeFrame(), Optional: node.optional, OptionalField: node.optionalField, Chain: node.chain, SourcePath: context.sourcePath, Span: node.span,
+				Base: base, KeySpan: unit.nodes[node.right.id].span, KeyExpression: typedExpressionRef{Unit: unit, ID: node.right.id}, Frame: context.captureRuntimeFrame(), Optional: node.optional, OptionalField: node.optionalField, Chain: node.chain, SourcePath: context.sourcePath, Span: node.span,
 			}}}, nil
 		}
 		key, err := unit.evaluate(node.right.id, context)
@@ -306,13 +308,13 @@ func (unit *typedUnit) evaluate(id ExprID, context typedEvaluationContext) (Runt
 			return RuntimeValue{
 				Value: runtimeValueData{Kind: Null, Span: node.span, SourcePath: context.sourcePath},
 				Deferred: &typedContinuation{Index: &typedIndexContinuation{
-					Base: base, Key: key, Optional: node.optional, OptionalField: node.optionalField, Chain: node.chain, SourcePath: context.sourcePath, Span: node.span,
+					Base: base, Key: key, KeySpan: unit.nodes[node.right.id].span, Optional: node.optional, OptionalField: node.optionalField, Chain: node.chain, SourcePath: context.sourcePath, Span: node.span,
 				}},
 			}, nil
 		}
 		indexed, err := selectValue(base, key, node.optional, node.optionalField)
 		if err != nil {
-			return RuntimeValue{}, sourceDiagnostic(context.sourcePath, node.span, err)
+			return RuntimeValue{}, sourceDiagnostic(context.sourcePath, unit.nodes[node.right.id].span, err)
 		}
 
 		return runtimeValueWithExpressionSources(indexed, context.sourcePath, node.span, base, key), nil
@@ -500,7 +502,7 @@ func (unit *typedUnit) evaluate(id ExprID, context typedEvaluationContext) (Runt
 		for _, path := range node.removalPaths {
 			value, err = removeRuntimePath(value, path)
 			if err != nil {
-				return RuntimeValue{}, sourceDiagnostic(context.sourcePath, node.span, fmt.Errorf("path %q: %w", path, err))
+				return RuntimeValue{}, sourceDiagnostic(context.sourcePath, node.span, err)
 			}
 		}
 		if err := validateRuntimeInheritedConstraints(value); err != nil {

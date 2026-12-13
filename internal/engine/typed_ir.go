@@ -103,14 +103,16 @@ type typedNode struct {
 	callee            typedNodeChild
 	args              []ExprID
 	argNames          []string
+	argSpans          []SourceSpan
 	parameters        []string
 	paramSpans        []SourceSpan
 	lambdaTyping      *LambdaTyping
 	paths             []string
-	removalPaths      [][]string
+	removalPaths      [][]removalKey
 	optional          bool
 	optionalField     bool
 	nullableFields    []bool
+	fieldSpans        []SourceSpan
 	chain             bool
 }
 

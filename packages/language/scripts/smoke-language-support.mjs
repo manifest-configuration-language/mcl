@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EditorState } from "@codemirror/state";
-import { defaultHighlightStyle, foldable, getIndentation, syntaxTree } from "@codemirror/language";
+import { defaultHighlightStyle, ensureSyntaxTree, foldable, getIndentation } from "@codemirror/language";
 import { highlightTree } from "@lezer/highlight";
 import { mclLanguageSupport } from "../src/index.js";
 
@@ -12,8 +12,12 @@ let value =
     name: "fallback"
 emit value
 `;
-const state = EditorState.create({ doc: document, extensions: [mclLanguageSupport()] });
-const tree = syntaxTree(state);
+const initialState = EditorState.create({ doc: document, extensions: [mclLanguageSupport()] });
+// The initial CodeMirror parse has a 20 ms budget. Complete it and apply
+// the parsed tree to the state before testing indentation or folding.
+const tree = ensureSyntaxTree(initialState, document.length, 5000);
+assert.ok(tree, "the whole fixture should be parsed before inspecting it");
+const state = initialState.update({}).state;
 const nodeNames = new Set();
 tree.iterate({
   enter(node) {

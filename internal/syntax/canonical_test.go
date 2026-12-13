@@ -171,3 +171,84 @@ func TestFormatRetainsCommentsInsideExpressions(t *testing.T) {
 `
 	checkCanonical(t, nested, nested)
 }
+
+func TestReservedReplacementBindings(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{
+		"let replace = fn(x) => x",
+		"param replace: String",
+		"import \"std:string\" as replace",
+		"fn replace(x: Int) -> Int:\n  x",
+		"fn f(replace: Int) -> Int:\n  1",
+		"fn f() -> Int:\n  let replace = 0\n  1",
+		"rule replace(x: Int):\n  require true",
+		"rule ok(replace: Int):\n  require true",
+		"let f = fn(replace) => 1",
+		"let items =\n  for replace in values:\n    1",
+	} {
+		_, err := ParseAST(source + "\n")
+		d, ok := SyntaxDiagnosticFromError(err)
+		if !ok || source[d.Span.Start:d.Span.End] != "replace" {
+			t.Errorf("%q: expected a diagnostic on the reserved name, got %v", source, err)
+		}
+	}
+	checkCanonical(t, "let obj =\n  replace: 1\nemit obj.replace\n", "let obj =\n  replace: 1\nemit obj.replace\n")
+}
+
+func TestDescendantsMinimumDiagnostic(t *testing.T) {
+	t.Parallel()
+	for _, count := range []string{"-1", "100001", "1.5", "abc"} {
+		source := "emit x\nvalidate descendants by type List<X> minMatches " + count + " using ok\n"
+		_, err := ParseAST(source)
+		d, ok := SyntaxDiagnosticFromError(err)
+		if !ok || source[d.Span.Start:d.Span.End] != count || !strings.Contains(err.Error(), "minMatches") {
+			t.Errorf("expected diagnostic on %q, got %v", count, err)
+		}
+	}
+}
+
+func TestCallLayoutInOperandsAndSelectors(t *testing.T) {
+	t.Parallel()
+	arg := "\"" + strings.Repeat("界", 90) + "\""
+	for _, expr := range []struct{ prefix, suffix string }{
+		{"emit ", " == true"},
+		{"emit x == ", ""},
+		{"emit ", "?.name"},
+		{"let isValid = fn(x) => ", ""},
+	} {
+		checkCanonical(t, expr.prefix+"f("+arg+")"+expr.suffix+"\n", expr.prefix+"f(\n  "+arg+",\n)"+expr.suffix+"\n")
+	}
+	checkCanonical(t, "emit foo(\n  # no arguments\n)\n", "emit foo(\n  # no arguments\n)\n")
+}
+
+func TestReferenceSelectorSpans(t *testing.T) {
+	t.Parallel()
+	const input = "emit cfg[\"network\"].http[\"p\\x6frt\"]\n"
+	module, err := ParseAST(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, ok := module.Nodes[0].(*EmitStatement).Expression.(*ReferenceExpr)
+	if !ok || ref.Name != "cfg.network.http.port" || len(ref.FieldSpans) != 3 {
+		t.Fatalf("reference: %+v", ref)
+	}
+	for i, want := range []string{`"network"`, "http", `"p\x6frt"`} {
+		span := ref.FieldSpans[i]
+		if got := input[span.Start:span.End]; got != want {
+			t.Errorf("selector %d = %q, want %q", i, got, want)
+		}
+	}
+	checkCanonical(t, input, "emit cfg.network.http.port\n")
+}
+
+func TestFormatReplacementComments(t *testing.T) {
+	t.Parallel()
+	const source = `let updated = cfg with:
+  field: replace(
+    # keep
+    "value", # quoted
+  ) # operation
+emit updated
+`
+	checkCanonical(t, source, source)
+}

@@ -263,7 +263,15 @@ func (p *sourcePrinter) mapping(depth int, m *MapExpr) {
 	for _, e := range m.Entries {
 		key := p.entryKey(e) + ":"
 		if e.Replace {
-			p.simple(depth, e.KeySpan.Start, key+" replace(", e.Value, ")")
+			// Reuse call layout so comments and long replacement values keep
+			// their position inside replace(...), rather than after the patch.
+			replacement := &CallExpr{
+				Callee:        &ReferenceExpr{Name: "replace"},
+				Delimiters:    e.ReplaceDelimiters,
+				Arguments:     []Expr{e.Value},
+				ArgumentNames: []string{""},
+			}
+			p.simple(depth, e.KeySpan.Start, key+" ", replacement, "")
 		} else {
 			p.value(depth, e.KeySpan.Start, key, e.Value)
 		}
@@ -370,6 +378,10 @@ func formatPath(path []string) string {
 }
 
 func (p *sourcePrinter) simple(depth, pos int, prefix string, e Expr, suffix string) {
+	p.printSimple(depth, pos, prefix, e, suffix, false)
+}
+
+func (p *sourcePrinter) printSimple(depth, pos int, prefix string, e Expr, suffix string, forceBreak bool) {
 	p.comments(pos, depth)
 	text := p.inline(e, 0)
 	call, ok := e.(*CallExpr)
@@ -385,7 +397,8 @@ func (p *sourcePrinter) simple(depth, pos int, prefix string, e Expr, suffix str
 		}
 		ok = true
 	}
-	if ok && (p.hasTriviaBefore(call.Delimiters.Close.Start) || len(call.Arguments) > 0 && (strings.Contains(text, "\n") || depth*2+utf8.RuneCountInString(prefix+text+suffix) > printWidth)) {
+	overflow := forceBreak || depth*2+utf8.RuneCountInString(prefix+text+suffix) > printWidth
+	if ok && (p.hasTriviaBefore(call.Delimiters.Close.Start) || len(call.Arguments) > 0 && (strings.Contains(text, "\n") || overflow)) {
 		p.line(depth, pos, prefix+p.inline(call.Callee, 0)+"(")
 		for i, arg := range call.Arguments {
 			name := ""
@@ -394,11 +407,12 @@ func (p *sourcePrinter) simple(depth, pos int, prefix string, e Expr, suffix str
 			}
 			p.simple(depth+1, arg.ExprSpan().Start, name, arg, ",")
 		}
+		p.comments(call.Delimiters.Close.Start, depth+1)
 		p.line(depth, call.Delimiters.Close.Start, ")"+suffix)
 		return
 	}
-	if !ok && p.hasTriviaBefore(e.ExprSpan().End) {
-		text = p.inlineAt(depth, e, 0)
+	if !ok && (overflow || strings.Contains(text, "\n") || p.hasTriviaBefore(e.ExprSpan().End)) {
+		text = p.inlineAt(depth, e, 0, overflow)
 	}
 	p.line(depth, pos, prefix+text+suffix)
 }
@@ -410,7 +424,7 @@ func (p *sourcePrinter) hasTriviaBefore(end int) bool {
 // A comment inside a delimited operand cannot move to the end of the
 // enclosing expression. Keep the delimiters and print the operand's own
 // children with the normal source-ordered trivia cursor.
-func (p *sourcePrinter) delimited(depth int, e Expr) string {
+func (p *sourcePrinter) delimited(depth int, e Expr, overflow bool) string {
 	part := *p
 	part.lines = nil
 	span := e.ExprSpan()
@@ -432,7 +446,7 @@ func (p *sourcePrinter) delimited(depth int, e Expr) string {
 		}
 		part.line(depth, span.End-1, "]")
 	default:
-		part.simple(depth, span.Start, "", e, "")
+		part.printSimple(depth, span.Start, "", e, "", overflow)
 	}
 	p.trivia = part.trivia
 	return strings.TrimPrefix(strings.Join(part.lines, "\n"), strings.Repeat("  ", depth))
@@ -440,15 +454,24 @@ func (p *sourcePrinter) delimited(depth int, e Expr) string {
 
 // inline measures the flat spelling without consuming comments.
 func (p *sourcePrinter) inline(e Expr, parent int) string {
-	return p.inlineAt(-1, e, parent)
+	return p.inlineAt(-1, e, parent, false)
 }
 
-func (p *sourcePrinter) inlineAt(depth int, e Expr, parent int) string {
-	if depth >= 0 && p.hasTriviaBefore(e.ExprSpan().End) {
+func (p *sourcePrinter) inlineAt(depth int, e Expr, parent int, overflow bool) string {
+	if depth >= 0 {
 		switch e.(type) {
-		case *CallExpr, *DeferredReferenceExpr, *ListExpr, *MapExpr:
-			return p.delimited(depth, e)
+		case *CallExpr, *DeferredReferenceExpr:
+			// A call used as an operand or selector base shares the surrounding
+			// line's width budget, even when the call itself is short.
+			return p.delimited(depth, e, overflow)
+		case *ListExpr, *MapExpr:
+			if p.hasTriviaBefore(e.ExprSpan().End) {
+				return p.delimited(depth, e, overflow)
+			}
 		}
+	}
+	renderChild := func(child Expr, precedence int) string {
+		return p.inlineAt(depth, child, precedence, overflow)
 	}
 	switch n := e.(type) {
 	case *BoolExpr:
@@ -476,7 +499,7 @@ func (p *sourcePrinter) inlineAt(depth int, e Expr, parent int) string {
 	case *PathExpr:
 		return formatPath(n.Keys)
 	case *LambdaExpr:
-		text := "fn(" + strings.Join(n.Parameters, ", ") + ") => " + p.inlineAt(depth, n.Body, 0)
+		text := "fn(" + strings.Join(n.Parameters, ", ") + ") => " + renderChild(n.Body, 0)
 		if parent > 0 {
 			return "(" + text + ")"
 		}
@@ -487,47 +510,47 @@ func (p *sourcePrinter) inlineAt(depth int, e Expr, parent int) string {
 			if n.ArgumentNames[i] != "" {
 				parts[i] = n.ArgumentNames[i] + " = "
 			}
-			parts[i] += p.inlineAt(depth, arg, 0)
+			parts[i] += renderChild(arg, 0)
 		}
-		return p.inlineAt(depth, n.Callee, 9) + "(" + strings.Join(parts, ", ") + ")"
+		return renderChild(n.Callee, 9) + "(" + strings.Join(parts, ", ") + ")"
 	case *DeferredReferenceExpr:
-		result := "ref(" + p.inlineAt(depth, n.Target, 0)
+		result := "ref(" + renderChild(n.Target, 0)
 		if n.Child != nil {
-			result += ", " + p.inlineAt(depth, n.Child, 0)
+			result += ", " + renderChild(n.Child, 0)
 		}
 		return result + ")" + formatPath(n.Path)
 	case *BinaryExpr:
 		precedence := operatorPrecedence(n.Operator)
-		text := p.inlineAt(depth, n.Left, precedence) + " " + n.Operator + " " + p.inlineAt(depth, n.Right, precedence+1)
+		text := renderChild(n.Left, precedence) + " " + n.Operator + " " + renderChild(n.Right, precedence+1)
 		if precedence < parent {
 			return "(" + text + ")"
 		}
 		return text
 	case *UnaryExpr:
-		text := n.Operator + " " + p.inlineAt(depth, n.Operand, 8)
+		text := n.Operator + " " + renderChild(n.Operand, 8)
 		if parent > 8 {
 			return "(" + text + ")"
 		}
 		return text
 	case *IndexExpr:
-		lead := p.inlineAt(depth, n.Base, 9) + optionalMark(n.Optional)
+		lead := renderChild(n.Base, 9) + optionalMark(n.Optional)
 		if lit, ok := n.Key.(*StringExpr); ok && identifier(lit.Value) {
 			return lead + "." + lit.Value
 		}
-		return lead + "[" + p.inlineAt(depth, n.Key, 0) + "]"
+		return lead + "[" + renderChild(n.Key, 0) + "]"
 	case *ListExpr:
 		parts := make([]string, len(n.Items))
 		for i, item := range n.Items {
 			if i < len(n.Spreads) && n.Spreads[i] {
 				parts[i] = "..."
 			}
-			parts[i] += p.inlineAt(depth, item, 0)
+			parts[i] += renderChild(item, 0)
 		}
 		return "[" + strings.Join(parts, ", ") + "]"
 	case *MapExpr:
 		parts := make([]string, len(n.Entries))
 		for i, entry := range n.Entries {
-			parts[i] = p.entryKey(entry) + ": " + p.inlineAt(depth, entry.Value, 0)
+			parts[i] = p.entryKey(entry) + ": " + renderChild(entry.Value, 0)
 		}
 		return "{" + strings.Join(parts, ", ") + "}"
 	}

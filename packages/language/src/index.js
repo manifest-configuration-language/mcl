@@ -12,6 +12,7 @@ export const parser = generatedParser.configure({
       Identifier: tags.variableName,
       QuotedString: tags.string,
       Number: tags.number,
+      "RefName Replacement/ReplaceName": tags.keyword,
       Comment: tags.comment,
       Operator: tags.operator,
       Spread: tags.operator,

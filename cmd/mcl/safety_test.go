@@ -97,10 +97,13 @@ rule valid(value: String):
 emit "result"
 validate value token using valid
 `)
+	good := writeTestInput(t, root, "valid.mcl", "param token: String\nparam unrelated: String\nemit \"unchanged\"\n")
 	file := writeTestInput(t, root, "input", `{"token":"DEMO_TOKEN","unrelated":"UNRELATED_SECRET"}`)
 	for _, args := range [][]string{
 		{"check", path, "--parameter-file", file},
-		{"diff", path, path, "--parameter-file", file},
+		{"render", path, "--parameter-file", file},
+		{"diff", path, good, "--parameter-file", file},
+		{"diff", good, path, "--parameter-file", file},
 		{"check", path, "--parameter", `token="DEMO_TOKEN"`, "--parameter", `unrelated="UNRELATED_SECRET"`},
 	} {
 		err := run(t.Context(), args)

@@ -1,0 +1,2 @@
+emit x
+validate descendants by type List<X> minMatches -1 using ok

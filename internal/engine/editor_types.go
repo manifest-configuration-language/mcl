@@ -7,7 +7,7 @@ import (
 
 // editorReference uses static inference only; incomplete edits must not execute
 // adapters, evaluate parameter values or perform external reads.
-func editorReference(module ModuleAST, ref *ReferenceExpr) (ResolvedType, map[string]ResolvedType, bool) {
+func editorReference(module ModuleAST, ref Expr) (ResolvedType, map[string]ResolvedType, bool) {
 	types, err := collectTypeDefinitionsAST(module)
 	if err != nil {
 		return ResolvedType{}, nil, false
@@ -18,7 +18,7 @@ func editorReference(module ModuleAST, ref *ReferenceExpr) (ResolvedType, map[st
 			bindings[decl.Name] = TypeAnalysis{Type: semanticTypeFromSyntax(*decl.Annotation)}
 			return
 		}
-		if decl.Expression == nil || decl.Expression.ExprSpan().End >= ref.Span.Start {
+		if decl.Expression == nil || decl.Expression.ExprSpan().End >= ref.ExprSpan().Start {
 			return
 		}
 		if info, known, err := inferStaticExprAnalysis(decl.Expression, bindings, types); err == nil && known {
@@ -28,11 +28,11 @@ func editorReference(module ModuleAST, ref *ReferenceExpr) (ResolvedType, map[st
 	for _, node := range module.Nodes {
 		switch decl := node.(type) {
 		case *LetDeclaration:
-			if decl.NameSpan.Start < ref.Span.Start {
+			if decl.NameSpan.Start < ref.ExprSpan().Start {
 				bind(decl)
 			}
 		case *FunctionDeclaration:
-			if decl.Function == nil || decl.Function.Expression == nil || decl.NameSpan.Start >= ref.Span.Start || decl.Function.Expression.ExprSpan().End < ref.Span.Start {
+			if decl.Function == nil || decl.Function.Expression == nil || decl.NameSpan.Start >= ref.ExprSpan().Start || decl.Function.Expression.ExprSpan().End < ref.ExprSpan().Start {
 				continue
 			}
 			for _, parameter := range decl.Function.Parameters {
@@ -68,10 +68,11 @@ func UnhandledMatchTags(module ModuleAST, expr *MatchExpr) []string {
 }
 
 // ReferenceFields gives the resulting record, including replace and remove.
-func ReferenceFields(module ModuleAST, ref *ReferenceExpr) []TypeField {
+func ReferenceFields(module ModuleAST, ref Expr) []TypeField {
 	typ, _, ok := editorReference(module, ref)
 	if !ok {
 		return nil
 	}
+	typ, _ = removeNullStaticType(typ)
 	return typ.Fields
 }

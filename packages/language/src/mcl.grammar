@@ -1,7 +1,7 @@
 @top MCL { (Statement lineEnd | BlockStatement | FunctionDeclaration)* }
 
-Statement { ImportDeclaration | TypeDeclaration | ParamDeclaration | LetDeclaration | EmitStatement | ValidateStatement }
-BlockStatement { TypeRecordDeclaration | LetBlockDeclaration | LetNodeDeclaration | LetOverlayDeclaration | LetRemovalDeclaration | RuleDeclaration }
+Statement { ImportDeclaration | TypeDeclaration | ParamDeclaration | LetDeclaration | ValidateStatement }
+BlockStatement { TypeRecordDeclaration | LetBlockDeclaration | LetNodeDeclaration | LetOverlayDeclaration | LetRemovalDeclaration | RuleDeclaration | EmitStatement }
 
 ImportDeclaration { kw<"import"> kw<"text">? QuotedString kw<"as"> Identifier }
 Export { kw<"export"> }
@@ -24,7 +24,7 @@ RuleDeclaration { Export? kw<"rule"> Identifier "(" TypedParameter ")" ":" lineE
 TypedParameter { Identifier ":" TypeExpression }
 RuleBlock { indent RequireStatement+ (dedent | eof) }
 RequireStatement { kw<"require"> (Expression (kw<"message"> QuotedString)? lineEnd | (kw<"message"> QuotedString)? lineEnd Block) }
-EmitStatement { kw<"emit"> kw<"each">? Expression }
+EmitStatement { kw<"emit"> kw<"each">? SimpleValue }
 ValidateStatement { kw<"validate"> (kw<"value"> Expression | kw<"output"> | DescendantsQuery) kw<"using"> RuleReference }
 RuleReference { Identifier ("." Identifier)* }
 DescendantsQuery { kw<"descendants"> (kw<"by"> (kw<"type"> | kw<"schema">) TypeExpression | kw<"where"> (LambdaExpression | RuleReference)) (kw<"minMatches"> Number)? }
@@ -36,10 +36,10 @@ SimpleValue { NodeExpression | OverlayExpression | RemovalExpression | Expressio
 MapEntry { MapEntryKey ":" Value }
 MapEntryKey { DynamicMapKey | MapKey }
 DynamicMapKey { "[" Expression ~computed "]" }
-MapKey { Identifier | QuotedString }
+MapKey { fieldName | QuotedString }
 SequenceItem { ListMarker (Spread? Expression lineEnd | MapEntry (indent MapEntry+ (dedent | eof))? | lineEnd Block | NodeExpression | OverlayExpression | RemovalExpression) }
 TypeRecordBlock { indent TypeField+ (dedent | eof) }
-TypeField { Identifier "?"? ":" (TypeExpression lineEnd | lineEnd TypeRecordBlock) }
+TypeField { fieldName "?"? ":" (TypeExpression lineEnd | lineEnd TypeRecordBlock) }
 
 TypeExpression { TypeAtom ("|" TypeAtom)* }
 TypeAtom {
@@ -51,24 +51,33 @@ TypeAtom {
 }
 TypeReference { Identifier ("." Identifier)* TypeArguments? }
 TypeArguments { "<" TypeExpression ("," TypeExpression)* ","? ">" }
-TypeFieldInline { Identifier "?"? ":" TypeExpression }
+TypeFieldInline { fieldName "?"? ":" TypeExpression }
 PrimitiveType { kw<"Any"> | kw<"Null"> | kw<"Bool"> | kw<"Int"> | kw<"Decimal"> | kw<"String"> | kw<"List"> | kw<"Map"> | kw<"Function"> | kw<"Node"> | kw<"Schema"> }
 
 Expression { LambdaExpression | UnaryExpression (BinaryOperator UnaryExpression)* }
 UnaryExpression { kw<"not"> UnaryExpression | NegativeSign Number | PostfixExpression }
 PostfixExpression { PrimaryExpression Postfix* }
-OverlayExpression { Expression kw<"with"> ":" lineEnd Block }
-RemovalExpression { Expression kw<"without"> ":" lineEnd Block }
+DeferredReference { RefName "(" (Expression ("," Expression)? ","? | lineEnd indent Expression "," (lineEnd? Expression ",")? lineEnd dedent) ")" }
+OverlayExpression { Expression kw<"with"> ":" lineEnd PatchBlock }
+PatchBlock[@name=Block] { indent PatchEntry+ (dedent | eof) }
+PatchEntry { MapEntryKey ":" (Replacement lineEnd | SimpleValue | lineEnd indent PatchBody (dedent | eof)) }
+PatchBody { PatchEntry+ | SequenceItem+ | IfExpression | ForExpression | MatchExpression | SimpleValue }
+Replacement { ReplaceName "(" (Expression ","? | lineEnd indent Expression "," lineEnd dedent) ")" }
+ReplaceName { @specialize<Identifier, "replace"> }
+fieldName { Identifier | ReplaceName }
+RemovalExpression { Expression kw<"without"> ":" lineEnd RemovalBlock }
+RemovalBlock[@name=Block] { indent (ListMarker FixedPath lineEnd)+ (dedent | eof) }
+FixedPath { "." (fieldName | "[" QuotedString "]") ("." fieldName | "[" QuotedString "]")* }
 Postfix {
   CallArguments |
-  "." Identifier |
-  "?." Identifier |
+  "." fieldName |
+  "?." fieldName |
   ("[" | "?[") Expression "]"
 }
 PrimaryExpression {
-  Number | QuotedString | MultiString | kw<"true"> | kw<"false"> | kw<"null"> |
+  DeferredReference | Number | QuotedString | MultiString | kw<"true"> | kw<"false"> | kw<"null"> |
   Identifier |
-  "." (Identifier | "[" QuotedString "]") |
+  "." (fieldName | "[" QuotedString "]") |
   "(" Expression ")" |
   ListExpression |
   InlineMap
@@ -83,8 +92,8 @@ ListExpression { "[" (ListElement ("," ListElement)* ","? | lineEnd indent ListE
 ListElement { ListSpread | Expression ~computed }
 ListSpread { Spread Expression }
 InlineMap { "{" (InlineMapEntry ("," InlineMapEntry)* ","? | lineEnd indent InlineMapEntry ("," lineEnd? InlineMapEntry)* ","? lineEnd dedent)? "}" }
-InlineMapEntry { MapEntryKey ":" Expression }
-CallArguments { "(" (CallArgument ("," CallArgument)* ","? | lineEnd indent CallArgument ("," lineEnd? CallArgument)* "," lineEnd dedent)? ")" }
+InlineMapEntry { MapEntryKey ":" (Expression | Replacement) }
+CallArguments { "(" (CallArgument ("," CallArgument)* ","? | lineEnd (indent CallArgument ("," lineEnd? CallArgument)* "," lineEnd dedent)?)? ")" }
 CallArgument { (Identifier "=")? Expression }
 BinaryOperator { Operator | Minus | kw<"and"> | kw<"or"> | kw<"in"> }
 
@@ -96,11 +105,12 @@ BinaryOperator { Operator | Minus | kw<"and"> | kw<"or"> | kw<"in"> }
   Comment
   ListMarker
   NegativeSign
+  RefName
 }
 
 @tokens {
   Identifier { $[A-Za-z_] $[A-Za-z0-9_]* }
-  Number { $[0-9]+ ("." $[0-9]+)? ($[eE] $[+-]? $[0-9]+)? }
+  Number { ("0" | $[1-9] $[0-9]*) ("." $[0-9]+)? ($[eE] $[+-]? $[0-9]+)? }
   QuotedString { "\"" ("\\" _ | !["\\\n\r])* "\"" }
   MultiString { "\"\"\"" (!["] | "\"" !["] | "\"\"" !["])* "\"\"\"" }
   Operator { "==" | "!=" | "<=" | ">=" | "??" | "+" | "*" | "/" | "%" | "<" | ">" }

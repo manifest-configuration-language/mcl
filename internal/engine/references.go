@@ -335,11 +335,11 @@ func resolveRuntimeBundle(bundle *RuntimeBundle, state *EvaluationState) error {
 				}
 				selected := true
 				if validation.QueryWhere != nil {
-					candidate = runtimeMapContents(candidate)
-					if candidate.Kind() != Map {
+					contents := runtimeMapContents(candidate)
+					if contents.Kind() != Map {
 						continue
 					}
-					predicate, err := callRuntimeLambda(*validation.QueryWhere, []RuntimeValue{candidate}, nil, state)
+					predicate, err := callRuntimeLambda(*validation.QueryWhere, []RuntimeValue{contents}, nil, state)
 					if err != nil {
 						return fmt.Errorf("line %d: descendants selector: %w", validation.Line, err)
 					}
@@ -347,7 +347,7 @@ func resolveRuntimeBundle(bundle *RuntimeBundle, state *EvaluationState) error {
 						return fmt.Errorf("line %d: descendants selector: %w", validation.Line, err)
 					}
 					if predicate.Kind() != Bool {
-						return fmt.Errorf("line %d: descendants selector must return Bool, got %s", validation.Line, kindName(predicate.Kind()))
+						return sourceDiagnostic(validation.SourcePath, validation.SelectorSpan, typeDiagnostic(fmt.Errorf("descendants selector must return Bool, got %s", kindName(predicate.Kind()))))
 					}
 					selected = predicate.Value.Bool
 				} else if validation.QueryType != nil {
@@ -423,7 +423,7 @@ func resolveRuntimeCallContinuation(continuation *runtimeCallContinuation, state
 		return RuntimeValue{}, typeDiagnostic(fmt.Errorf("cannot call a %s value", kindName(callee.Kind())))
 	}
 	if err != nil {
-		return RuntimeValue{}, err
+		return RuntimeValue{}, bindingDiagnostic(continuation.SourcePath, continuation.Span, continuation.ArgSpans, err)
 	}
 	if err := resolve(&result); err != nil {
 		return RuntimeValue{}, err
@@ -583,7 +583,7 @@ func resolveTypedIndexContinuation(continuation *typedIndexContinuation, state *
 	}
 	indexed, err := selectValue(base, key, continuation.Optional, continuation.OptionalField)
 	if err != nil {
-		return RuntimeValue{}, err
+		return RuntimeValue{}, sourceDiagnostic(continuation.SourcePath, continuation.KeySpan, err)
 	}
 
 	return runtimeValueWithExpressionSources(indexed, continuation.SourcePath, continuation.Span, base, key), nil
@@ -662,7 +662,7 @@ func resolveTypedRemovalContinuation(continuation *typedRemovalContinuation, sta
 	for _, path := range continuation.Paths {
 		value, err = removeRuntimePath(value, path)
 		if err != nil {
-			return RuntimeValue{}, fmt.Errorf("path %q: %w", path, err)
+			return RuntimeValue{}, sourceDiagnostic(continuation.SourcePath, continuation.Span, err)
 		}
 	}
 	if err := validateRuntimeInheritedConstraints(value); err != nil {

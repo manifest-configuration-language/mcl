@@ -162,6 +162,7 @@ type typedUnaryContinuation struct {
 }
 
 type typedIndexContinuation struct {
+	KeySpan                        SourceSpan
 	Optional, OptionalField, Chain bool
 	KeyExpression                  typedExpressionRef
 	Frame                          *runtimeFrame
@@ -171,7 +172,7 @@ type typedIndexContinuation struct {
 	Span                           SourceSpan
 }
 
-func removeRuntimePath(value RuntimeValue, parts []string) (RuntimeValue, error) {
+func removeRuntimePath(value RuntimeValue, parts []removalKey) (RuntimeValue, error) {
 	if len(parts) == 0 {
 		return RuntimeValue{}, errors.New("empty removal path")
 	}
@@ -185,12 +186,12 @@ func removeRuntimePath(value RuntimeValue, parts []string) (RuntimeValue, error)
 		return value, nil
 	}
 	if value.Kind() != Map {
-		return RuntimeValue{}, errors.New("cannot remove a field from a non-map value")
+		return RuntimeValue{}, parts[0].failure(errors.New("cannot remove a field from a non-map value"))
 	}
 	value.Map = slices.Clone(value.Map)
-	index := slices.IndexFunc(value.Map, func(entry RuntimeEntry) bool { return entry.Key == parts[0] })
+	index := slices.IndexFunc(value.Map, func(entry RuntimeEntry) bool { return entry.Key == parts[0].name })
 	if index < 0 {
-		return RuntimeValue{}, fmt.Errorf("field %q does not exist", parts[0])
+		return RuntimeValue{}, parts[0].failure(fmt.Errorf("field %q does not exist", parts[0].name))
 	}
 	if len(parts) == 1 {
 		value.Map = slices.Delete(value.Map, index, index+1)
@@ -226,7 +227,7 @@ type typedOverlayContinuation struct {
 
 type typedRemovalContinuation struct {
 	Value      RuntimeValue
-	Paths      [][]string
+	Paths      [][]removalKey
 	SourcePath string
 	Span       SourceSpan
 }
@@ -253,9 +254,12 @@ type runtimeListOperationContinuation struct {
 }
 
 type runtimeCallContinuation struct {
-	Callee    RuntimeValue
-	Arguments []RuntimeValue
-	Names     []string
+	SourcePath string
+	Span       SourceSpan
+	ArgSpans   []SourceSpan
+	Callee     RuntimeValue
+	Arguments  []RuntimeValue
+	Names      []string
 }
 
 func (rule RuntimeRule) Parameters() []FunctionTypeParameter {
@@ -587,6 +591,7 @@ func (state *runtimeValueCloneState) clone(value RuntimeValue) RuntimeValue {
 					call.Arguments[index] = state.clone(call.Arguments[index])
 				}
 				call.Names = slices.Clone(call.Names)
+				call.ArgSpans = slices.Clone(call.ArgSpans)
 				deferred.Call = &call
 			}
 			if deferred.Unary != nil {
@@ -760,6 +765,7 @@ type RuntimeTypeCheck struct {
 }
 
 type RuntimeValidation struct {
+	SelectorSpan  SourceSpan
 	Value         RuntimeValue
 	Rule          RuntimeRule
 	Line          int

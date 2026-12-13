@@ -192,6 +192,11 @@ func inferStaticExprTypeWithExpected(expression Expr, expected ResolvedType, bin
 	if !expectedKnown {
 		return inferred, true, nil
 	}
+	if slices.Contains(resolvedExpected.ConstraintIDs, lifecycleOptionsConstraint) {
+		if err := checkLifecycleLiterals(expression); err != nil {
+			return ResolvedType{}, false, err
+		}
+	}
 	var expectedNodeBody *ResolvedType
 	if resolvedExpected.Name == typeNode && len(resolvedExpected.Arguments) == 1 {
 		expectedNodeBody = new(resolvedExpected.Arguments[0])
@@ -288,6 +293,20 @@ func inferStaticExprTypeWithExpected(expression Expr, expected ResolvedType, bin
 			}
 			inferred.Fields = fields
 		}
+	case *MatchExpr:
+		result := ResolvedType{Name: typeNever}
+		for _, arm := range node.Cases {
+			narrowed := matchArmBindings(node.Subject, arm, bindings, types)
+			branch, valid, err := inferStaticExprTypeWithExpected(arm.Body, expected, narrowed, types)
+			if err != nil {
+				return ResolvedType{}, false, sourceDiagnostic("", arm.Body.ExprSpan(), err)
+			}
+			if !valid || staticTypeCompatibility(branch, expected, types).isDefinitelyIncompatible() {
+				return ResolvedType{}, false, sourceDiagnostic("", arm.Body.ExprSpan(), typeDiagnostic(fmt.Errorf("match case %q must return %s", arm.Tag, staticTypeName(expected))))
+			}
+			result = joinStaticTypes(result, branch)
+		}
+		return result, true, nil
 	case *ConditionalExpr:
 		thenType, thenKnown, thenErr := inferStaticExprTypeWithExpected(node.Then, expected, narrowStaticBindings(node.Condition, bindings, types, true), types)
 		elseType, elseKnown, elseErr := inferStaticExprTypeWithExpected(node.Else, expected, narrowStaticBindings(node.Condition, bindings, types, false), types)
@@ -631,14 +650,17 @@ func inferStaticExprTypeImpl(expression Expr, bindings map[string]TypeAnalysis, 
 		}
 		current := binding.Type
 		optional := false
-		for path != "" {
+		for depth := 0; path != ""; depth++ {
 			field, tail, _ := strings.Cut(path, ".")
 			fieldType, known, exists, fieldOptional := staticField(current, field, types, make(map[string]bool))
 			if !known {
+				if missingClosedField(current, field, types) {
+					return ResolvedType{}, false, sourceDiagnostic("", referenceFieldSpan(node.Span, node.Name, path, field, node.FieldSpans, depth), typeDiagnostic(fmt.Errorf("field %q does not exist on every possible value", field)))
+				}
 				return ResolvedType{}, false, nil
 			}
 			if !exists {
-				return ResolvedType{}, false, fmt.Errorf("field %q does not exist in the inferred type", field)
+				return ResolvedType{}, false, sourceDiagnostic("", referenceFieldSpan(node.Span, node.Name, path, field, node.FieldSpans, depth), typeDiagnostic(fmt.Errorf("field %q does not exist in the inferred type", field)))
 			}
 			optional = optional || fieldOptional
 			current = fieldType
@@ -671,7 +693,11 @@ func inferStaticExprTypeImpl(expression Expr, bindings map[string]TypeAnalysis, 
 			return ResolvedType{}, false, nil
 		}
 
-		return selectionType(base, key, types, keyAnalysis.Facts.ConstantString, keyAnalysisKnown && keyAnalysis.Facts.ConstantStringKnown, node.Optional, hasOptionalSelector(node.Base))
+		selected, known, err := selectionType(base, key, types, keyAnalysis.Facts.ConstantString, keyAnalysisKnown && keyAnalysis.Facts.ConstantStringKnown, node.Optional, hasOptionalSelector(node.Base))
+		if err != nil {
+			return ResolvedType{}, false, sourceDiagnostic("", node.Key.ExprSpan(), typeDiagnostic(err))
+		}
+		return selected, known, nil
 	case *NodeExpr:
 		baseType, known, err := inferStaticExprType(node.Body, bindings, types)
 		if err != nil || !known {
@@ -745,7 +771,7 @@ func inferStaticExprTypeImpl(expression Expr, bindings map[string]TypeAnalysis, 
 		if err != nil || !known {
 			return ResolvedType{}, known, err
 		}
-		for _, path := range node.Paths {
+		for _, path := range removalPaths(node) {
 			baseType, known, err = removeStaticTypePath(baseType, path, types)
 			if err != nil || !known {
 				return ResolvedType{}, known, err
@@ -1072,6 +1098,11 @@ func validateBooleanExprSelector(expression Expr, bindings map[string]TypeAnalys
 		if len(selectorType.Parameters) != 1 {
 			return errors.New("selector must be a one-argument function")
 		}
+		parameter := selectorType.Parameters[0]
+		input, inputKnown := resolveStaticAlias(parameter.Type, types, make(map[string]bool))
+		if parameter.Optional || (inputKnown && input.Name != typeAny && !isStaticMapType(input, types)) {
+			return fmt.Errorf("selector must accept a Map argument, got %s", staticTypeName(parameter.Type))
+		}
 		if selectorType.ReturnType == nil {
 			return nil
 		}
@@ -1265,4 +1296,20 @@ func rightOperandBindings(node *BinaryExpr, bindings map[string]TypeAnalysis, ty
 		return narrowStaticBindings(node.Left, bindings, types, node.Operator == operatorAnd)
 	}
 	return bindings
+}
+
+// Unknown schema fields remain dynamic. Closed records, however, are
+// definitive: an unguarded read must be valid for every union member.
+func missingClosedField(current ResolvedType, field string, types map[string]ResolvedType) bool {
+	t, ok := resolveStaticAlias(current, types, make(map[string]bool))
+	if !ok {
+		return false
+	}
+	if t.Name == typeNode && len(t.Arguments) == 1 {
+		return missingClosedField(t.Arguments[0], field, types)
+	}
+	if len(t.Options) > 0 {
+		return slices.ContainsFunc(t.Options, func(candidate ResolvedType) bool { return missingClosedField(candidate, field, types) })
+	}
+	return t.Fields != nil && !t.OpenRecord && t.Element == nil && !slices.ContainsFunc(t.Fields, func(f TypeField) bool { return f.Name == field })
 }

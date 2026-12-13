@@ -1072,9 +1072,6 @@ func (p *Parser) functionDefinition(lineToken sourceToken, declaration topLevelH
 	if closeIndex < 0 {
 		return "", nil, syntaxDiagnostic(errors.New("unterminated function parameters"), openToken.span)
 	}
-	if name == "replace" {
-		return "", nil, syntaxDiagnostic(errors.New("replace is reserved for with: entries"), nameToken.span)
-	}
 	headerErr := func(i int) error {
 		return syntaxDiagnostic(errors.New("expected fn name(parameters) -> ReturnType: followed by an indented body"), lexemes[min(i, len(lexemes)-1)].span)
 	}

@@ -2,7 +2,7 @@ package syntax
 
 import "strings"
 
-// SuggestSyntaxFix returns one checked edit for a superseded block spelling.
+// SuggestSyntaxFix returns one checked edit for a superseded spelling.
 // An absent result type is never inferred here: a syntax-only fix must not
 // change a function's contract or silently substitute Any.
 func SuggestSyntaxFix(source string, at SourceSpan) (SourceSpan, string, bool) {
@@ -27,6 +27,10 @@ func SuggestSyntaxFix(source string, at SourceSpan) (SourceSpan, string, bool) {
 		newline = "\r\n"
 	}
 	switch {
+	case prefix == "validate":
+		return validationEdit(source, at.Start, rest)
+	case strings.HasPrefix(rest, "key"):
+		return computedKeyEdit(source, at.Start, rest)
 	case strings.HasPrefix(rest, "=") && (strings.HasPrefix(prefix, "fn ") || strings.HasPrefix(prefix, "export fn ")):
 		rest = strings.TrimLeft(rest[1:], " ")
 		prefix += ":"
@@ -79,4 +83,70 @@ func checkedSyntaxEdit(source string, span SourceSpan, replacement string) (Sour
 		return SourceSpan{}, "", false
 	}
 	return span, replacement, true
+}
+
+// Keep nested calls and quoted parentheses intact by editing only the
+// delimiters identified by the lexer. The result must still parse as a key.
+func computedKeyEdit(source string, start int, text string) (SourceSpan, string, bool) {
+	tokens, err := lexSource(text)
+	if err != nil {
+		return SourceSpan{}, "", false
+	}
+	cursor := sourceSpanLexemeCursor{tokens: tokens, bounds: SourceSpan{End: len(text)}}
+	name, ok := cursor.next()
+	if !ok || text[name.span.Start:name.span.End] != "key" {
+		return SourceSpan{}, "", false
+	}
+	open, ok := cursor.next()
+	if !ok || text[open.span.Start:open.span.End] != "(" {
+		return SourceSpan{}, "", false
+	}
+	depth := 1
+	for token, more := cursor.next(); more; token, more = cursor.next() {
+		switch text[token.span.Start:token.span.End] {
+		case "(":
+			depth++
+		case ")":
+			depth--
+			if depth != 0 {
+				continue
+			}
+			colon, ok := cursor.next()
+			if !ok || text[colon.span.Start:colon.span.End] != ":" {
+				return SourceSpan{}, "", false
+			}
+			span := SourceSpan{Start: start, End: start + token.span.End}
+			return checkedSyntaxEdit(source, span, "["+strings.TrimSpace(text[open.span.End:token.span.Start])+"]")
+		}
+	}
+	return SourceSpan{}, "", false
+}
+
+func validationEdit(source string, start int, text string) (SourceSpan, string, bool) {
+	tokens, err := lexSource(text)
+	if err != nil {
+		return SourceSpan{}, "", false
+	}
+	parser := Parser{source: text, tokens: tokens}
+	words := parser.sourceTokenLexemesInSpan(SourceSpan{End: len(text)})
+	separator := parser.headerWord(words, "using")
+	if separator < 1 {
+		return SourceSpan{}, "", false
+	}
+	if parser.sourceTokenLexemeText(words[0]) != "each" {
+		return checkedSyntaxEdit(source, SourceSpan{Start: start, End: start}, "value ")
+	}
+	// Only the old positional type selector has an unambiguous equivalent.
+	// Do not reinterpret a predicate, schema or named arguments as a type.
+	if separator < 7 || parser.sourceTokenLexemeText(words[separator-1]) != ")" {
+		return SourceSpan{}, "", false
+	}
+	for i, word := range []string{"each", "descendants", "(", "output", ","} {
+		if parser.sourceTokenLexemeText(words[i]) != word {
+			return SourceSpan{}, "", false
+		}
+	}
+	selector := text[words[5].span.Start:words[separator-2].span.End]
+	span := SourceSpan{Start: start, End: start + words[separator-1].span.End}
+	return checkedSyntaxEdit(source, span, "descendants by type "+selector)
 }

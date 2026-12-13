@@ -1158,6 +1158,9 @@ func mergeWithPolicy(base, patch RuntimeValue, kubernetes bool, budgets ...*func
 			if override.Replace {
 				return RuntimeValue{}, fmt.Errorf("replace requires an existing field %q", override.Key)
 			}
+			if err := checkNewSubtree(override.Value); err != nil {
+				return RuntimeValue{}, err
+			}
 			indices[override.Key] = len(result.Map)
 			result.Map = append(result.Map, override)
 		}
@@ -1215,6 +1218,20 @@ func mergeWithPolicy(base, patch RuntimeValue, kubernetes bool, budgets ...*func
 	default:
 		return RuntimeValue{}, fmt.Errorf("cannot merge %s", kindName(baseContents.Kind()))
 	}
+}
+
+// Inserting a new subtree must not bypass the presence check of any
+// nested replace entry. A replacement is never ordinary user data.
+func checkNewSubtree(value RuntimeValue) error {
+	for _, entry := range runtimeMapContents(value).Map {
+		if entry.Replace {
+			return sourceDiagnostic(entry.KeySourcePath, entry.KeySpan, fmt.Errorf("replace requires an existing field %q", entry.Key))
+		}
+		if err := checkNewSubtree(entry.Value); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateMergeResourceGVK(base, patch RuntimeValue) error {

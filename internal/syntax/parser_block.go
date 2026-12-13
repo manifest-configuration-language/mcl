@@ -589,6 +589,9 @@ func (p *Parser) matchValue(line sourceToken) (parsedValue, error) {
 		return parsedValue{}, syntaxDiagnostic(errors.New("match requires a stable name or dotted field path"), span)
 	}
 	node := &MatchExpr{ExprBase: ExprBase{Span: line.span}, Subject: &ReferenceExpr{ExprBase: ExprBase{Span: span}, Name: subject}}
+	for i := 3; i < len(tokens)-1; i += 2 {
+		node.Subject.FieldSpans = append(node.Subject.FieldSpans, tokens[i].span)
+	}
 	first, ok, err := p.peekParserToken()
 	if err != nil {
 		return parsedValue{}, err

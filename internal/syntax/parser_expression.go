@@ -527,6 +527,7 @@ func (parser *expressionParser) parsePostfix(base Expr, stops map[string]bool) (
 				switch ref := base.(type) {
 				case *ReferenceExpr:
 					ref.Name += "." + literal.Value
+					ref.FieldSpans = append(ref.FieldSpans, literal.Span)
 					ref.Span = span
 					continue
 				case *DeferredReferenceExpr:

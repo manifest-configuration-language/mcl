@@ -120,9 +120,17 @@ func prepareDomainConstraints(module ModuleAST, state *EvaluationState, function
 	}
 	analysis := state.Module.Analysis
 	visiting := map[string]bool{}
+	// Alias expansion and rule invocation are both type dependencies. Keep
+	// them in a single graph so that mutually constrained aliases are caught
+	// even if neither rule is ever invoked.
+	dependencies := make(map[string][]string)
+	for name, typ := range state.Types {
+		dependencies[name] = typeReferenceNames(typ)
+	}
 	var owner string
 	checkSignature := func(typ ResolvedType) error {
-		if typeDependsOn(typ, owner, state.Types, map[string]bool{}) {
+		dependencies[owner] = append(dependencies[owner], typeReferenceNames(typ)...)
+		if constraintCycle(owner, owner, dependencies, map[string]bool{}) {
 			return fmt.Errorf("cyclic constraint for %s", owner)
 		}
 		return nil
@@ -206,8 +214,10 @@ func prepareDomainConstraints(module ModuleAST, state *EvaluationState, function
 		}
 		id := base.ConstraintIDs[0]
 		base.ConstraintIDs = nil
-		if typeDependsOn(param, decl.Name, state.Types, map[string]bool{}) {
-			return sourceDiagnostic(decl.SourcePath, decl.ConstraintSpan, fmt.Errorf("cyclic constraint for %s", decl.Name))
+		if path != "" {
+			if err := checkSignature(param); err != nil {
+				return sourceDiagnostic(decl.SourcePath, decl.ConstraintSpan, err)
+			}
 		}
 		if matches, known := staticTypeAssignable(base, param, state.Types, analysis); known && !matches {
 			return sourceDiagnostic(decl.SourcePath, decl.ConstraintSpan, fmt.Errorf("constraint %s cannot accept %s", decl.Constraint, staticTypeName(base)))
@@ -222,16 +232,14 @@ func prepareDomainConstraints(module ModuleAST, state *EvaluationState, function
 	return nil
 }
 
-func typeDependsOn(t ResolvedType, name string, types map[string]ResolvedType, visited map[string]bool) bool {
-	for _, ref := range typeReferenceNames(t) {
-		if ref == name {
+func constraintCycle(name, current string, dependencies map[string][]string, visited map[string]bool) bool {
+	if visited[current] {
+		return false
+	}
+	visited[current] = true
+	for _, ref := range dependencies[current] {
+		if ref == name || constraintCycle(name, ref, dependencies, visited) {
 			return true
-		}
-		if definition, ok := types[ref]; ok && !visited[ref] {
-			visited[ref] = true
-			if typeDependsOn(definition, name, types, visited) {
-				return true
-			}
 		}
 	}
 	return false

@@ -2,6 +2,7 @@ package languageservice
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/manifest-configuration-language/mcl/internal/syntax"
 )
@@ -35,7 +36,6 @@ func AnalyzeModule(module syntax.ModuleAST) *SemanticIndex {
 		Qualified:     QualifiedSourceReferences(module),
 		QualifiedType: QualifiedTypeReferences(module),
 	}
-	index.NamedArguments = NamedArgumentReferences(index)
 	for declarationIndex, node := range module.Nodes {
 		name, _, span, ok := ASTDeclarationInfo(node)
 		if !ok || span.End <= span.Start {
@@ -44,6 +44,7 @@ func AnalyzeModule(module syntax.ModuleAST) *SemanticIndex {
 		index.Declarations[name] = append(index.Declarations[name], declarationIndex)
 	}
 
+	index.NamedArguments = NamedArgumentReferences(index)
 	return index
 }
 
@@ -137,4 +138,33 @@ func (index *SemanticIndex) VisibleDeclarationNames(line int) []string {
 	slices.Sort(names)
 
 	return names
+}
+
+// callableReference follows only unambiguous, immutable name aliases. Type-
+// erased values, expressions, and shadowing locals cannot authorize an edit.
+func (index *SemanticIndex) callableReference(call *syntax.CallExpr) (*syntax.ReferenceExpr, bool) {
+	ref, ok := call.Callee.(*syntax.ReferenceExpr)
+	for steps := 0; ok && steps <= len(index.Module.Nodes); steps++ {
+		name, _, qualified := strings.Cut(ref.Name, ".")
+		offset := ref.ExprSpan().Start
+		if index.LocalAt(name, offset).Found || len(index.Declarations[name]) > 1 {
+			return nil, false
+		}
+		if qualified {
+			return ref, true
+		}
+		at := index.ResolveTopLevel(name, offset, false)
+		if at < 0 {
+			return ref, true
+		}
+		decl, alias := index.Module.Nodes[at].(*syntax.LetDeclaration)
+		if !alias {
+			return ref, true
+		}
+		if decl.Annotation != nil || decl.Parameter || decl.NameSpan.Start >= offset {
+			return nil, false
+		}
+		ref, ok = decl.Expression.(*syntax.ReferenceExpr)
+	}
+	return nil, false
 }

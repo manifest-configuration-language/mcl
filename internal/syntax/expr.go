@@ -24,11 +24,12 @@ func (base ExprBase) ExprSpan() SourceSpan { return base.Span }
 
 // ExprMapEntryはMap式の1項目です。
 type ExprMapEntry struct {
-	Key     string
-	KeyExpr Expr
-	Replace bool
-	KeySpan SourceSpan
-	Value   Expr
+	Key               string
+	KeyExpr           Expr
+	Replace           bool
+	ReplaceDelimiters ExprCallDelimiters
+	KeySpan           SourceSpan
+	Value             Expr
 }
 
 // NullExprはnull literalを表します。
@@ -83,6 +84,8 @@ type MapExpr struct {
 type ReferenceExpr struct {
 	ExprBase
 	Name string
+	// FieldSpans excludes the root identifier and preserves each original selector key.
+	FieldSpans []SourceSpan
 }
 
 // PathExprはroot-relative path expressionを表します。

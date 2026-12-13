@@ -96,33 +96,22 @@ type NamedArgumentReference struct {
 }
 
 func NamedArgumentReferences(index *SemanticIndex) []NamedArgumentReference {
-	functions := make(map[string]*syntax.FunctionDeclaration)
-	ambiguous := make(map[string]bool)
-	for _, node := range index.Module.Nodes {
-		function, ok := node.(*syntax.FunctionDeclaration)
-		if !ok || function.Function == nil {
-			continue
-		}
-		if _, exists := functions[function.Name]; exists {
-			ambiguous[function.Name] = true
-
-			continue
-		}
-		functions[function.Name] = function
-	}
-
 	var references []NamedArgumentReference
 	VisitModuleExpressions(index.Module, func(expression syntax.Expr) {
 		call, ok := expression.(*syntax.CallExpr)
 		if !ok {
 			return
 		}
-		callee, ok := call.Callee.(*syntax.ReferenceExpr)
-		if !ok || index.LocalAt(callee.Name, callee.ExprSpan().Start).Found || ambiguous[callee.Name] {
+		callee, ok := index.callableReference(call)
+		if !ok {
 			return
 		}
-		function := functions[callee.Name]
-		if function == nil {
+		at := index.ResolveTopLevel(callee.Name, callee.ExprSpan().Start, false)
+		if at < 0 {
+			return
+		}
+		function, ok := index.Module.Nodes[at].(*syntax.FunctionDeclaration)
+		if !ok || function.Function == nil {
 			return
 		}
 		for argumentIndex, name := range call.ArgumentNames {

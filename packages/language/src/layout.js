@@ -1,5 +1,5 @@
 import { ContextTracker, ExternalTokenizer } from "@lezer/lr";
-import { blankLineStart, dedent, indent, Comment, ListMarker, NegativeSign } from "./parser.terms.js";
+import { blankLineStart, dedent, indent, Comment, ListMarker, NegativeSign, RefName } from "./parser.terms.js";
 
 class IndentLevel {
   constructor(parent, depth) {
@@ -27,6 +27,17 @@ const hash = 35;
 
 export const indentation = new ExternalTokenizer((input, stack) => {
   const previous = input.peek(-1);
+  // Only the unqualified special form has fixed arity. Preserve ordinary
+  // identifiers (including a map key named ref) and imported methods.
+  if (input.next === 114 && input.peek(1) === 101 && input.peek(2) === 102 && previous !== 46 && stack.canShift(RefName)) {
+    let offset = 3;
+    while (input.peek(offset) === space) offset++;
+    if (input.peek(offset) === 40) {
+      input.advance(3);
+      input.acceptToken(RefName);
+      return;
+    }
+  }
   if (input.next === hash && previous === space) {
     while (input.next !== -1 && input.next !== newline && input.next !== carriageReturn) input.advance();
     input.acceptToken(Comment);

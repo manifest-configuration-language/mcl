@@ -37,15 +37,12 @@ func innermostCall(index *SemanticIndex, offset int) *syntax.CallExpr {
 }
 
 func resolveSignature(index *SemanticIndex, call *syntax.CallExpr, source, path string, resolve ReferenceImportResolver, read ReferenceSourceReader, snapshot *ProjectSemanticSnapshot) CallSignature {
-	ref, ok := call.Callee.(*syntax.ReferenceExpr)
+	ref, ok := index.callableReference(call)
 	if !ok {
 		return CallSignature{}
 	}
 	name, member, qualified := strings.Cut(ref.Name, ".")
 	offset := ref.ExprSpan().Start
-	if index.LocalAt(name, offset).Found || len(index.Declarations[name]) > 1 {
-		return CallSignature{}
-	}
 	var node syntax.ASTNode
 	if at := index.ResolveTopLevel(name, offset, false); at >= 0 {
 		node = index.Module.Nodes[at]

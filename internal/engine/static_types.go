@@ -49,6 +49,11 @@ func mergeStaticPatch(base, patch ResolvedType, types map[string]ResolvedType, e
 	baseIsMap := resolvedBase.Name == typeMap || resolvedBase.Fields != nil || resolvedBase.OpenRecord
 	patchIsMap := resolvedPatch.Name == typeMap || resolvedPatch.Fields != nil || resolvedPatch.OpenRecord
 	if baseIsMap && patchIsMap && (resolvedBase.Fields == nil || resolvedPatch.Fields == nil) {
+		if resolvedPatch.Name == typeMap && resolvedPatch.Element != nil {
+			// Computed keys can change any existing field. Keep the Map shape
+			// but defer per-field type and presence checks to the runtime merge.
+			return ResolvedType{Name: typeMap, Element: &ResolvedType{Name: typeAny}}, true, nil
+		}
 		if resolvedBase.Name == typeMap && resolvedBase.Element != nil && resolvedPatch.Fields != nil {
 			for _, field := range resolvedPatch.Fields {
 				matches, compatible := staticTypeAssignable(field.Type, *resolvedBase.Element, types)
@@ -171,7 +176,7 @@ func mergeStaticPatch(base, patch ResolvedType, types map[string]ResolvedType, e
 	}
 }
 
-func removeStaticTypePath(typeExpr ResolvedType, path []string, types map[string]ResolvedType) (ResolvedType, bool, error) {
+func removeStaticTypePath(typeExpr ResolvedType, path []removalKey, types map[string]ResolvedType) (ResolvedType, bool, error) {
 	schemaID := typeExpr.SchemaID
 	scopeID := typeExpr.ScopeID
 	resolved, known := resolveStaticAlias(typeExpr, types, make(map[string]bool))
@@ -186,16 +191,19 @@ func removeStaticTypePath(typeExpr ResolvedType, path []string, types map[string
 	if known && (resolved.Name == typeAny || resolved.Name == typeMap && resolved.Fields == nil) {
 		return resolved, true, nil
 	}
-	if !known || resolved.Fields == nil {
+	if known && resolved.Fields == nil && len(path) > 0 {
+		return ResolvedType{}, false, path[0].failure(errors.New("cannot remove a field from a non-map value"))
+	}
+	if !known {
 		return ResolvedType{}, false, nil
 	}
 	resolved.Fields = slices.Clone(resolved.Fields)
 	if len(path) == 0 {
 		return ResolvedType{}, false, errors.New("invalid field path")
 	}
-	index := slices.IndexFunc(resolved.Fields, func(field TypeField) bool { return field.Name == path[0] })
+	index := slices.IndexFunc(resolved.Fields, func(field TypeField) bool { return field.Name == path[0].name })
 	if index < 0 {
-		return ResolvedType{}, false, fmt.Errorf("field %q does not exist in the inferred type", path[0])
+		return ResolvedType{}, false, path[0].failure(fmt.Errorf("field %q does not exist in the inferred type", path[0].name))
 	}
 	if len(path) == 1 {
 		resolved.Fields = slices.Delete(resolved.Fields, index, index+1)

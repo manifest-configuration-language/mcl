@@ -70,7 +70,7 @@ func namedArgumentReferencesForSnapshot(sourcePath string, index *SemanticIndex,
 		if !ok {
 			return
 		}
-		callee, ok := call.Callee.(*syntax.ReferenceExpr)
+		callee, ok := index.callableReference(call)
 		if !ok {
 			return
 		}
