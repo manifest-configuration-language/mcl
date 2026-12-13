@@ -238,7 +238,7 @@ func lowerTypedNode(unit *typedUnit, expression Expr, inferred ResolvedType, con
 				return typedNode{}, false
 			}
 
-			return typedNode{kind: typedExpressionNode, span: node.Span, operand: childRef(bodyID)}, true
+			return typedNode{kind: typedExpressionNode, text: node.Resource, span: node.Span, operand: childRef(bodyID)}, true
 		}
 		bodyType, known, err := context.inferType(node.Body)
 		if err != nil || !known {
@@ -249,7 +249,7 @@ func lowerTypedNode(unit *typedUnit, expression Expr, inferred ResolvedType, con
 			return typedNode{}, false
 		}
 
-		return typedNode{kind: typedExpressionNode, span: node.Span, operand: childRef(bodyID)}, true
+		return typedNode{kind: typedExpressionNode, text: node.Resource, span: node.Span, operand: childRef(bodyID)}, true
 	case *ForExpr:
 		return typeForExpression(unit, node, inferred, context)
 	case *OverlayExpr:
@@ -903,7 +903,7 @@ func typeBuiltinCallExpression(unit *typedUnit, expression Expr, inferred Resolv
 	if len(names) == 0 {
 		names = make([]string, len(node.Arguments))
 	}
-	_, ok = staticExprFunctionCallArguments(builtinParameters(item), node.Arguments, names)
+	ordered, ok := staticExprFunctionCallArguments(builtinParameters(item), node.Arguments, names)
 	if !ok {
 		return typedNode{}, false
 	}
@@ -914,6 +914,18 @@ func typeBuiltinCallExpression(unit *typedUnit, expression Expr, inferred Resolv
 	}
 	arguments := make([]ExprID, len(node.Arguments))
 	for index, argument := range node.Arguments {
+		if lambda, isLambda := argument.(*LambdaExpr); isLambda && item.inference == builtinInferenceHigherOrder && argument == ordered[len(ordered)-1] {
+			// Lower with the same element type used by the higher-order
+			// builtin's static analysis, including nested calls and selectors.
+			if signature, supported := higherOrderLambdaSignature(ordered, lambda, context); supported {
+				saved := len(unit.nodes)
+				if id, lowered := typeExpressionToUnit(unit, argument, signature, context); lowered {
+					arguments[index] = id
+					continue
+				}
+				unit.nodes = unit.nodes[:saved]
+			}
+		}
 		argumentType, known, err := context.inferType(argument)
 		if err != nil || !known {
 			return typedNode{}, false
@@ -928,6 +940,36 @@ func typeBuiltinCallExpression(unit *typedUnit, expression Expr, inferred Resolv
 		kind: typedExpressionCall, span: expression.ExprSpan(), resolvedType: inferred, builtinID: builtinID(item.name),
 		callee: childRef(calleeID), args: arguments, argNames: slices.Clone(node.ArgumentNames), argSpans: argumentSpans(node),
 	}, true
+}
+
+func higherOrderLambdaSignature(ordered []Expr, lambda *LambdaExpr, context typedEvaluationContext) (ResolvedType, bool) {
+	if len(ordered) < 2 || len(lambda.Parameters) != len(ordered)-1 {
+		return ResolvedType{}, false
+	}
+	source, known, err := context.inferType(ordered[0])
+	if err != nil || !known {
+		return ResolvedType{}, false
+	}
+	element, list := staticListElement(source, context.types)
+	if !list {
+		if source.Name != typeAny {
+			return ResolvedType{}, false
+		}
+		element = source
+	}
+	params := make([]FunctionTypeParameter, len(lambda.Parameters))
+	for i, name := range lambda.Parameters {
+		value := element
+		if i == 0 && len(params) == 2 {
+			initial, known, err := context.inferType(ordered[1])
+			if err != nil || !known {
+				return ResolvedType{}, false
+			}
+			value = initial
+		}
+		params[i] = FunctionTypeParameter{Name: name, Type: value}
+	}
+	return ResolvedType{Name: typeFunction, Parameters: params}, true
 }
 
 func builtinParameters(item builtin) []FunctionTypeParameter {
@@ -981,7 +1023,10 @@ func typeOverlayExpression(unit *typedUnit, expression Expr, context typedEvalua
 	if err != nil || !leftKnown {
 		return typedNode{}, false
 	}
-	rightType, rightKnown, err := context.inferType(node.Patch)
+	patchContext := context
+	patchContext.staticTypes = overlayBindings(leftType, node.Patch, context.staticTypes, context.types)
+	patchContext.analysis = newTypedAnalysisCache()
+	rightType, rightKnown, err := patchContext.inferType(node.Patch)
 	if err != nil || !rightKnown {
 		return typedNode{}, false
 	}
@@ -989,7 +1034,7 @@ func typeOverlayExpression(unit *typedUnit, expression Expr, context typedEvalua
 	if !ok {
 		return typedNode{}, false
 	}
-	rightID, ok := typeExpressionToUnit(unit, node.Patch, rightType, context)
+	rightID, ok := typeExpressionToUnit(unit, node.Patch, rightType, patchContext)
 	if !ok {
 		return typedNode{}, false
 	}

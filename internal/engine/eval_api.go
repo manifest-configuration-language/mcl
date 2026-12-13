@@ -178,6 +178,17 @@ func evaluateDependencies(ctx context.Context, request DependencyRequest, update
 	if err != nil {
 		return err
 	}
+	if update {
+		config, err := readProjectConfig(first.files)
+		if err != nil {
+			return err
+		}
+		if len(config.Project.Entries) > 0 {
+			if err := lock.BeginProjectUpdate(true); err != nil {
+				return err
+			}
+		}
+	}
 	session := &dependencyEvaluation{lock: lock, update: update}
 	for _, target := range targets {
 		for _, operation := range operations {
@@ -480,17 +491,56 @@ func evaluatePreparedTarget(ctx context.Context, target preparedEvaluationTarget
 			WatchCandidates: target.files.projectFS.WatchCandidates(),
 		}, err
 	}
+	config, err := readProjectConfig(target.files)
+	if err != nil {
+		return resultWithReads(err)
+	}
+	entry, err := config.target(target, parameters)
+	if err != nil {
+		return resultWithReads(err)
+	}
+	if entry.KubernetesVersion != "" {
+		target.options.KubernetesVersion = entry.KubernetesVersion
+	}
+	crdSchemaSources, err := config.schemaSources()
+	if err != nil {
+		return resultWithReads(err)
+	}
+	pending, err := startProjectEvaluation(ctx, target, operation, parameters, session.lock)
+	if err != nil {
+		return resultWithReads(err)
+	}
+	if session.catalog == nil {
+		session.catalog, err = loadCRDSchemaCatalogForRuntimeBundle(ctx, session.lock, crdSchemaSources, pending.runtime, target.options.KubernetesVersion, session.update)
+		if err != nil {
+			return resultWithReads(err)
+		}
+	}
+	catalog, err := config.entrySchemas(ctx, entry, pending, session.catalog)
+	if err != nil {
+		return resultWithReads(err)
+	}
+	bundle, err := pending.finish(ctx, catalog, config.Validation.Rules)
+	if err != nil {
+		return resultWithReads(err)
+	}
+	return EvaluationResult{Bundle: bundle, ProjectRoot: target.root, ReadFiles: target.files.readPaths(), WatchCandidates: target.files.projectFS.WatchCandidates()}, nil
+}
+
+type pendingEvaluation struct {
+	loader  *moduleLoader
+	runtime *RuntimeBundle
+	state   *EvaluationState
+}
+
+func startProjectEvaluation(ctx context.Context, target preparedEvaluationTarget, operation Operation, parameters map[string]jsontext.Value, lock *dependency.Lock) (*pendingEvaluation, error) {
 	entryText := target.entryText
 	if !target.hasEntryText {
 		data, err := target.files.readLimitedFile(target.entry)
 		if err != nil {
-			return resultWithReads(fmt.Errorf("read entry source %q: %w", target.entry, err))
+			return nil, fmt.Errorf("read entry source %q: %w", target.entry, err)
 		}
 		entryText = string(data)
-	}
-	crdSchemaSources, err := configuredCRDSchemaSources(target.files)
-	if err != nil {
-		return resultWithReads(err)
 	}
 	loader := moduleLoader{
 		ctx:                         ctx,
@@ -498,7 +548,7 @@ func evaluatePreparedTarget(ctx context.Context, target preparedEvaluationTarget
 		files:                       target.files,
 		entry:                       target.entry,
 		entryText:                   entryText,
-		dependencies:                session.lock,
+		dependencies:                lock,
 		operation:                   string(operation),
 		allowNondeterministicOutput: target.options.AllowNondeterministicOutput,
 		kubernetesVersion:           target.options.KubernetesVersion,
@@ -510,43 +560,39 @@ func evaluatePreparedTarget(ctx context.Context, target preparedEvaluationTarget
 	}
 	_, runtimeBundle, state, err := loader.evaluateRuntime(target.entry, true) //nolint:contextcheck // moduleLoaderが評価全体のContextを保持します。
 	if err != nil {
-		return resultWithReads(err)
+		return nil, err
 	}
-	if session.catalog == nil {
-		session.catalog, err = loadCRDSchemaCatalogForRuntimeBundle(ctx, session.lock, crdSchemaSources, runtimeBundle, target.options.KubernetesVersion, session.update)
-		if err != nil {
-			return resultWithReads(err)
-		}
-	}
-	crdSchemas, err := registerRuntimeBundleCRDSchemas(ctx, runtimeBundle, session.catalog)
+	return &pendingEvaluation{loader: &loader, runtime: runtimeBundle, state: state}, nil
+}
+
+func (p *pendingEvaluation) finish(ctx context.Context, catalog schemaCatalogMap, rules []projectRule) (Bundle, error) {
+	runtimeBundle, state := p.runtime, p.state
+	crdSchemas, err := registerRuntimeBundleCRDSchemas(ctx, runtimeBundle, catalog)
 	if err != nil {
-		return resultWithReads(err)
+		return Bundle{}, err
 	}
-	loader.crdSchemas = crdSchemas
+	p.loader.crdSchemas = crdSchemas
 	if state.Module != nil {
 		state.Module.CRDSchemas = crdSchemas
 	}
-	if err := resolveRuntimeBundle(runtimeBundle, state); err != nil { //nolint:contextcheck // EvaluationState経由で評価ContextをAdapterへ渡します。
-		return resultWithReads(err)
+	if err := resolveRuntimeBundle(runtimeBundle, state); err != nil { //nolint:contextcheck // EvaluationState carries the caller's context into adapters.
+		return Bundle{}, err
+	}
+	if err := p.runRules(ctx, entryScope, rules, runtimeBundle.Artifacts); err != nil {
+		return Bundle{}, err
 	}
 	bundle, err := runtimeBundleToBundle(*runtimeBundle)
 	if err != nil {
-		return resultWithReads(err)
+		return Bundle{}, err
 	}
 	if state.Module != nil {
 		bundle.diffSchemas = evaluatedDiffSchemas(bundle.Artifacts, state.Module.CRDSchemas)
 		bundle.resourceDescriptors, err = kubernetesResourceDescriptorsFromCRDSchemas(state.Module.CRDSchemas)
 		if err != nil {
-			return resultWithReads(err)
+			return Bundle{}, err
 		}
 	}
-
-	return EvaluationResult{
-		Bundle:          bundle,
-		ProjectRoot:     target.root,
-		ReadFiles:       target.files.readPaths(),
-		WatchCandidates: target.files.projectFS.WatchCandidates(),
-	}, nil
+	return bundle, nil
 }
 
 func validProjectPath(name string) bool {

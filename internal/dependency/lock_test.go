@@ -98,7 +98,7 @@ func testToolchainIdentity() ToolchainIdentity {
 func TestOpenAcceptsSupportedLockFormatsAcrossToolchains(t *testing.T) {
 	t.Parallel()
 
-	for _, version := range []int{1, 2, 3, 4} {
+	for _, version := range []int{1, 2, 3, 4, LockFormatVersion} {
 		t.Run(fmt.Sprintf("version-%d", version), func(t *testing.T) {
 			t.Parallel()
 			lockData, err := json.Marshal(lockFile{
@@ -111,9 +111,16 @@ func TestOpenAcceptsSupportedLockFormatsAcrossToolchains(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := OpenWithFS(t.Context(), "/virtual/project", false, testToolchainIdentity(), fstest.MapFS{
+			_, err = OpenWithFS(t.Context(), "/virtual/project", false, testToolchainIdentity(), fstest.MapFS{
 				testLockFilename: {Data: lockData},
-			}); err != nil {
+			})
+			if version != LockFormatVersion {
+				if err == nil || !strings.Contains(err.Error(), "mcl update --all") {
+					t.Fatalf("legacy lock %d was not rejected: %v", version, err)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("a supported lock format must not depend on its generating toolchain: %v", err)
 			}
 		})
@@ -164,7 +171,7 @@ func TestLoadManifestReadsLockAndCacheFromInjectedFilesystem(t *testing.T) {
 	content := []byte("apiVersion: v1\nkind: ConfigMap\n")
 	digest := contentutil.SHA256(content)
 	lockData, err := json.Marshal(lockFile{
-		Version: 3, Toolchain: identity.lock(),
+		Version: 5, Toolchain: identity.lock(),
 		Manifests: map[string]string{source: digest},
 	})
 	if err != nil {
@@ -194,7 +201,7 @@ func TestLockedFetchUsesVerifiedCacheWithoutChangingLock(t *testing.T) {
 	content := []byte("apiVersion: v1\nkind: ConfigMap\n")
 	digest := contentutil.SHA256(content)
 	lockData, err := json.Marshal(lockFile{
-		Version: 3, Toolchain: identity.lock(),
+		Version: 5, Toolchain: identity.lock(),
 		Manifests: map[string]string{source: digest},
 	})
 	if err != nil {
@@ -229,7 +236,7 @@ func TestLockedFetchFillsCacheFromTheLockedContentWithoutChangingLock(t *testing
 	source := testManifestSource
 	content := []byte("apiVersion: v1\nkind: ConfigMap\n")
 	digest := contentutil.SHA256(content)
-	lockData, err := json.Marshal(lockFile{Version: 3, Toolchain: identity.lock(), Manifests: map[string]string{source: digest}})
+	lockData, err := json.Marshal(lockFile{Version: 5, Toolchain: identity.lock(), Manifests: map[string]string{source: digest}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +285,7 @@ func TestLockedFetchLoadsPinnedGitSourceIntoCache(t *testing.T) {
 	digest := contentutil.SHA256(archive)
 	key := GitSourceKey(source, revision, directory)
 	lockData, err := json.Marshal(lockFile{
-		Version: 3, Toolchain: identity.lock(),
+		Version: 5, Toolchain: identity.lock(),
 		GitSources: map[string]gitSourceLock{key: {Source: source, Revision: revision, Directory: directory, ArchiveDigest: digest}},
 	})
 	if err != nil {
@@ -328,7 +335,7 @@ func TestLockedFetchReusesConfiguredCacheAcrossLocks(t *testing.T) {
 	digest := contentutil.SHA256(archive)
 	key := GitSourceKey(source, revision, directory)
 	lockData, err := json.Marshal(lockFile{
-		Version: 3, Toolchain: identity.lock(),
+		Version: 5, Toolchain: identity.lock(),
 		GitSources: map[string]gitSourceLock{key: {Source: source, Revision: revision, Directory: directory, ArchiveDigest: digest}},
 	})
 	if err != nil {
@@ -396,7 +403,7 @@ func TestLockedFetchWritesSharedCacheConcurrentlyAcrossLocks(t *testing.T) {
 	digest := contentutil.SHA256(archive)
 	key := GitSourceKey(source, revision, directory)
 	lockData, err := json.Marshal(lockFile{
-		Version: 3, Toolchain: identity.lock(),
+		Version: 5, Toolchain: identity.lock(),
 		GitSources: map[string]gitSourceLock{key: {Source: source, Revision: revision, Directory: directory, ArchiveDigest: digest}},
 	})
 	if err != nil {
@@ -512,7 +519,7 @@ func TestLockedFetchLoadsPinnedOCIChartIntoCache(t *testing.T) {
 		ArchiveDigest:    contentutil.SHA256(archive),
 	}
 	lockData, err := json.Marshal(lockFile{
-		Version: 3, Toolchain: identity.lock(),
+		Version: 5, Toolchain: identity.lock(),
 		OCICharts: map[string]map[string]ociChartLock{source: {version: entry}},
 	})
 	if err != nil {
@@ -555,7 +562,7 @@ func TestLockedFetchRejectsUnavailableOrMismatchedContent(t *testing.T) {
 	source := testManifestSource
 	lockedContent := []byte("locked content")
 	digest := contentutil.SHA256(lockedContent)
-	lockData, err := json.Marshal(lockFile{Version: 3, Toolchain: identity.lock(), Manifests: map[string]string{source: digest}})
+	lockData, err := json.Marshal(lockFile{Version: 5, Toolchain: identity.lock(), Manifests: map[string]string{source: digest}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -594,7 +601,7 @@ func TestLockedFetchRejectsUnavailableOrMismatchedContent(t *testing.T) {
 func TestLockedFetchRejectsUnlockedDependency(t *testing.T) {
 	t.Parallel()
 	identity := testToolchainIdentity()
-	lockData, err := json.Marshal(lockFile{Version: 3, Toolchain: identity.lock(), Manifests: map[string]string{}})
+	lockData, err := json.Marshal(lockFile{Version: 5, Toolchain: identity.lock(), Manifests: map[string]string{}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -22,8 +22,11 @@ import (
 	contentutil "github.com/manifest-configuration-language/mcl/internal/content"
 	"github.com/manifest-configuration-language/mcl/internal/netpolicy"
 	"github.com/manifest-configuration-language/mcl/internal/safepath"
-	"go.yaml.in/yaml/v3"
+	"golang.org/x/sync/singleflight"
 )
+
+// LockFormatVersion is shared by the SDK, CLI and external renderers.
+const LockFormatVersion = 5
 
 const maxRemoteManifestSize = 16 << 20
 
@@ -55,7 +58,10 @@ const (
 var ErrRemoteDependencyUnavailable = errors.New("remote dependency is unavailable offline")
 
 type Lock struct {
-	identity ToolchainIdentity
+	inflight       singleflight.Group
+	previous       *Lock
+	projectSchemas []ProjectSchema
+	identity       ToolchainIdentity
 	//nolint:containedctx // Lockは同一の依存更新処理で使う取得Contextを共有します。
 	ctx               context.Context
 	root              string
@@ -69,6 +75,7 @@ type Lock struct {
 	charts            map[string]string
 	chartDependencies map[string]map[string]chartDependencyLock
 	repositoryIndexes map[string][]byte
+	helmRepositories  repositoryLocks
 	ociCharts         map[string]map[string]ociChartLock
 	gitSources        map[string]gitSourceLock
 	fetched           map[string][]byte
@@ -94,11 +101,13 @@ type gitSourceLock struct {
 }
 
 type lockFile struct {
+	ProjectSchemas    []ProjectSchema                           `json:"projectSchemas,omitempty"`
 	Version           int                                       `json:"version"`
 	Toolchain         toolchainLock                             `json:"toolchain"`
 	Manifests         map[string]string                         `json:"manifests"`
 	Schemas           map[string]string                         `json:"schemas"`
 	Charts            map[string]string                         `json:"charts"`
+	HelmRepositories  repositoryLocks                           `json:"helmRepositories,omitempty"`
 	ChartDependencies map[string]map[string]chartDependencyLock `json:"chartDependencies,omitempty"`
 	OCICharts         map[string]map[string]ociChartLock        `json:"ociCharts"`
 	GitSources        map[string]gitSourceLock                  `json:"gitSources"`
@@ -317,7 +326,7 @@ func openWithFilesystemOptions(ctx context.Context, root string, update, fetchLo
 	}
 	lock := &Lock{
 		ctx: ctx, root: root, update: update, fetchLocked: fetchLocked, identity: identity,
-		manifests: make(map[string]string), schemas: make(map[string]string), charts: make(map[string]string), chartDependencies: make(map[string]map[string]chartDependencyLock), repositoryIndexes: make(map[string][]byte),
+		manifests: make(map[string]string), schemas: make(map[string]string), charts: make(map[string]string), chartDependencies: make(map[string]map[string]chartDependencyLock), repositoryIndexes: make(map[string][]byte), helmRepositories: make(repositoryLocks),
 		ociCharts: make(map[string]map[string]ociChartLock), gitSources: make(map[string]gitSourceLock),
 		fetched: make(map[string][]byte), filesystem: files, remoteFetcher: fetchRemote, gitFetcher: fetchGitTree, ociChartFetcher: fetchOCIChart,
 	}
@@ -343,9 +352,13 @@ func openWithFilesystemOptions(ctx context.Context, root string, update, fetchLo
 	if err := json.Unmarshal(data, &content, json.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("decode dependency lock: %w", err)
 	}
-	if content.Version < 1 || content.Version > 4 {
-		return nil, fmt.Errorf("unsupported dependency lock version %d", content.Version)
+	if content.Version != LockFormatVersion {
+		return nil, fmt.Errorf("unsupported dependency lock version %d; expected %d, run mcl update --all", content.Version, LockFormatVersion)
 	}
+	if err := validateSchemaIndex(content.ProjectSchemas); err != nil {
+		return nil, err
+	}
+	lock.projectSchemas = content.ProjectSchemas
 	for source, digest := range content.Manifests {
 		if _, err := ValidatedManifestURL(source); err != nil {
 			return nil, fmt.Errorf("invalid URL in dependency lock: %w", err)
@@ -373,6 +386,9 @@ func openWithFilesystemOptions(ctx context.Context, root string, update, fetchLo
 			return nil, fmt.Errorf("invalid SHA-256 digest for Helm Chart %q", source)
 		}
 		lock.charts[source] = digest
+	}
+	if err := lock.loadRepositories(content.HelmRepositories); err != nil {
+		return nil, err
 	}
 	for parentDigest, dependencies := range content.ChartDependencies {
 		if !contentutil.IsSHA256(parentDigest) {
@@ -492,38 +508,6 @@ func (lock *Lock) ResolveChartDependency(repository, name, version string) (stri
 	return archiveURL, archive, nil
 }
 
-func chartArchiveURL(indexData []byte, repository, name, version string) (string, error) {
-	var index struct {
-		Entries map[string][]struct {
-			Version string   `yaml:"version"`
-			URLs    []string `yaml:"urls"`
-		} `yaml:"entries"`
-	}
-	if err := yaml.Unmarshal(indexData, &index); err != nil {
-		return "", fmt.Errorf("decode Helm Chart repository index: %w", err)
-	}
-	var chartArchiveURL string
-	for _, chartVersion := range index.Entries[name] {
-		if chartVersion.Version == version && len(chartVersion.URLs) > 0 {
-			chartArchiveURL = chartVersion.URLs[0]
-
-			break
-		}
-	}
-	if chartArchiveURL == "" {
-		return "", fmt.Errorf("helm Chart dependency %q version %q has no archive URL", name, version)
-	}
-	archiveURL, err := resolveRepositoryURL(repository, chartArchiveURL)
-	if err != nil {
-		return "", fmt.Errorf("resolve Helm Chart dependency archive URL: %w", err)
-	}
-	if _, err := ValidatedManifestURL(archiveURL); err != nil {
-		return "", fmt.Errorf("helm Chart dependency archive URL: %w", err)
-	}
-
-	return archiveURL, nil
-}
-
 func resolveRepositoryURL(repository, reference string) (string, error) {
 	base, err := url.Parse(repository)
 	if err != nil {
@@ -581,26 +565,28 @@ func (lock *Lock) LoadOCIChart(source, version string) ([]byte, error) {
 		return nil, errors.New("OCI Helm Chart version is required")
 	}
 	if lock.fetchLocked {
-		entry, exists := lock.ociCharts[source][version]
-		if !exists {
-			return nil, fmt.Errorf("OCI Helm Chart %q version %q is not locked; run mcl update", source, version)
-		}
-		if archive, err := lock.readCache(entry.ArchiveDigest, maxRemoteChartArchiveSize); err == nil && validOCIArchive(archive, entry) {
-			return archive, nil
-		}
-		archive, metadata, err := lock.ociChartFetcher(lock.ctx, source, version)
-		if err != nil {
-			return nil, err
-		}
-		metadata.ArchiveDigest = contentutil.SHA256(archive)
-		if metadata != entry {
-			return nil, fmt.Errorf("fetched OCI Helm Chart %q version %q does not match its locked digests", source, version)
-		}
-		if err := lock.writeCache(entry.ArchiveDigest, archive); err != nil {
-			return nil, err
-		}
+		return lock.loadOnce("oci\x00"+source+"\x00"+version, func() ([]byte, error) {
+			entry, exists := lock.ociCharts[source][version]
+			if !exists {
+				return nil, fmt.Errorf("OCI Helm Chart %q version %q is not locked; run mcl update", source, version)
+			}
+			if archive, err := lock.readCache(entry.ArchiveDigest, maxRemoteChartArchiveSize); err == nil && validOCIArchive(archive, entry) {
+				return archive, nil
+			}
+			archive, metadata, err := lock.ociChartFetcher(lock.ctx, source, version)
+			if err != nil {
+				return nil, err
+			}
+			metadata.ArchiveDigest = contentutil.SHA256(archive)
+			if metadata != entry {
+				return nil, fmt.Errorf("fetched OCI Helm Chart %q version %q does not match its locked digests", source, version)
+			}
+			if err := lock.writeCache(entry.ArchiveDigest, archive); err != nil {
+				return nil, err
+			}
 
-		return archive, nil
+			return archive, nil
+		})
 	}
 	if lock.update {
 		key := "oci-chart\x00" + source + "\x00" + version
@@ -657,25 +643,27 @@ func (lock *Lock) LoadGitSource(source, revision, directory string) ([]byte, err
 	}
 	key := GitSourceKey(source, revision, directory)
 	if lock.fetchLocked {
-		entry, exists := lock.gitSources[key]
-		if !exists {
-			return nil, fmt.Errorf("kustomize Git source %q revision %q directory %q is not locked; run mcl update", source, revision, directory)
-		}
-		if archive, err := lock.readCache(entry.ArchiveDigest, maxRemoteGitTreeSize); err == nil && contentutil.SHA256(archive) == entry.ArchiveDigest {
-			return archive, nil
-		}
-		archive, err := lock.gitFetcher(lock.ctx, source, revision, directory)
-		if err != nil {
-			return nil, err
-		}
-		if contentutil.SHA256(archive) != entry.ArchiveDigest {
-			return nil, fmt.Errorf("fetched Kustomize Git source %q does not match its locked SHA-256 digest", source)
-		}
-		if err := lock.writeCache(entry.ArchiveDigest, archive); err != nil {
-			return nil, err
-		}
+		return lock.loadOnce("git\x00"+key, func() ([]byte, error) {
+			entry, exists := lock.gitSources[key]
+			if !exists {
+				return nil, fmt.Errorf("kustomize Git source %q revision %q directory %q is not locked; run mcl update", source, revision, directory)
+			}
+			if archive, err := lock.readCache(entry.ArchiveDigest, maxRemoteGitTreeSize); err == nil && contentutil.SHA256(archive) == entry.ArchiveDigest {
+				return archive, nil
+			}
+			archive, err := lock.gitFetcher(lock.ctx, source, revision, directory)
+			if err != nil {
+				return nil, err
+			}
+			if contentutil.SHA256(archive) != entry.ArchiveDigest {
+				return nil, fmt.Errorf("fetched Kustomize Git source %q does not match its locked SHA-256 digest", source)
+			}
+			if err := lock.writeCache(entry.ArchiveDigest, archive); err != nil {
+				return nil, err
+			}
 
-		return archive, nil
+			return archive, nil
+		})
 	}
 	if lock.update {
 		fetchKey := "git-source\x00" + key
@@ -712,26 +700,28 @@ func (lock *Lock) LoadGitSource(source, revision, directory string) ([]byte, err
 
 func (lock *Lock) loadRemote(source, category string, entries map[string]string) ([]byte, error) {
 	if lock.fetchLocked {
-		digest, exists := entries[source]
-		if !exists {
-			return nil, fmt.Errorf("%s %q is not locked; run mcl update", category, source)
-		}
-		maximumSize := remoteMaximumSize(category)
-		if data, err := lock.readCache(digest, maximumSize); err == nil && contentutil.SHA256(data) == digest {
-			return data, nil
-		}
-		data, err := lock.remoteFetcher(lock.ctx, source, category)
-		if err != nil {
-			return nil, err
-		}
-		if contentutil.SHA256(data) != digest {
-			return nil, fmt.Errorf("fetched %s %q does not match its locked SHA-256 digest", category, source)
-		}
-		if err := lock.writeCache(digest, data); err != nil {
-			return nil, err
-		}
+		return lock.loadOnce(category+"\x00"+source, func() ([]byte, error) {
+			digest, exists := entries[source]
+			if !exists {
+				return nil, fmt.Errorf("%s %q is not locked; run mcl update", category, source)
+			}
+			maximumSize := remoteMaximumSize(category)
+			if data, err := lock.readCache(digest, maximumSize); err == nil && contentutil.SHA256(data) == digest {
+				return data, nil
+			}
+			data, err := lock.remoteFetcher(lock.ctx, source, category)
+			if err != nil {
+				return nil, err
+			}
+			if contentutil.SHA256(data) != digest {
+				return nil, fmt.Errorf("fetched %s %q does not match its locked SHA-256 digest", category, source)
+			}
+			if err := lock.writeCache(digest, data); err != nil {
+				return nil, err
+			}
 
-		return data, nil
+			return data, nil
+		})
 	}
 	if lock.update {
 		key := category + "\x00" + source
@@ -779,7 +769,10 @@ func (lock *Lock) Save() error {
 	if lock.filesystem == nil {
 		return errors.New("dependency filesystem is required")
 	}
-	content := lockFile{Version: 4, Toolchain: lock.identity.lock(), Manifests: lock.manifests, Schemas: lock.schemas, Charts: lock.charts, ChartDependencies: lock.chartDependencies, OCICharts: lock.ociCharts, GitSources: lock.gitSources}
+	if err := lock.verifyProjectDependencies(lock.previous); err != nil {
+		return err
+	}
+	content := lockFile{ProjectSchemas: lock.projectSchemas, Version: LockFormatVersion, Toolchain: lock.identity.lock(), Manifests: lock.manifests, Schemas: lock.schemas, Charts: lock.charts, ChartDependencies: lock.chartDependencies, HelmRepositories: lock.helmRepositories, OCICharts: lock.ociCharts, GitSources: lock.gitSources}
 	data, err := json.Marshal(content, json.Deterministic(true))
 	if err != nil {
 		return fmt.Errorf("encode dependency lock: %w", err)
@@ -789,7 +782,7 @@ func (lock *Lock) Save() error {
 		return fmt.Errorf("format dependency lock: %w", err)
 	}
 
-	return lock.filesystem.writeFileAtomic("mcl.lock", append(formatted, '\n'))
+	return lock.saveChanged(append(formatted, '\n'))
 }
 
 func (identity ToolchainIdentity) lock() toolchainLock {
@@ -1114,4 +1107,15 @@ func validOCIDigest(digest string) bool {
 	value, found := strings.CutPrefix(digest, "sha256:")
 
 	return found && contentutil.IsSHA256(value)
+}
+
+// loadOnce coalesces concurrent cache misses across project targets. Include
+// the adapter and all coordinates, not just the content digest: OCI metadata
+// and chart-layer checks must not be skipped by an unrelated request.
+func (lock *Lock) loadOnce(key string, read func() ([]byte, error)) ([]byte, error) {
+	value, err, _ := lock.inflight.Do(key, func() (any, error) { return read() })
+	if err != nil {
+		return nil, err
+	}
+	return value.([]byte), nil
 }

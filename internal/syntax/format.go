@@ -174,6 +174,20 @@ func (p *sourcePrinter) binding(depth int, d *LetDeclaration) {
 func (p *sourcePrinter) declaration(n ASTNode) {
 	switch d := n.(type) {
 	case *ImportDeclaration:
+		if d.Include {
+			prefix := "include " + strconv.Quote(d.ModulePath)
+			if d.Name != "" {
+				prefix += " as " + d.Name
+			}
+			if d.Inputs != nil {
+				prefix += " with:"
+			}
+			p.line(0, d.Span.Start, prefix)
+			if d.Inputs != nil {
+				p.body(1, d.Inputs)
+			}
+			return
+		}
 		kind := "import "
 		if d.Text {
 			kind += "text "
@@ -260,6 +274,10 @@ func (p *sourcePrinter) entryKey(e ExprMapEntry) string {
 }
 
 func (p *sourcePrinter) mapping(depth int, m *MapExpr) {
+	for _, clause := range m.Updates {
+		p.line(depth, clause.Header.Start, "update "+clause.Variable+" where "+p.inline(clause.Predicate, 0)+":")
+		p.mapping(depth+1, clause.Body)
+	}
 	for _, e := range m.Entries {
 		key := p.entryKey(e) + ":"
 		if e.Replace {
@@ -347,6 +365,13 @@ func (p *sourcePrinter) value(depth, pos int, prefix string, e Expr) {
 		p.line(depth, pos, prefix)
 		p.body(depth+1, e)
 	case *NodeExpr:
+		if n.Resource != "" {
+			p.line(depth, pos, lead+"resource "+strconv.Quote(n.Resource)+":")
+			if fields, ok := n.Body.(*MapExpr); ok && len(fields.Entries) >= 2 {
+				p.mapping(depth+1, &MapExpr{Entries: fields.Entries[2:]})
+			}
+			return
+		}
 		p.line(depth, pos, lead+"node:")
 		p.body(depth+1, n.Body)
 	case *OverlayExpr:

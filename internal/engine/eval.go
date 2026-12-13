@@ -132,6 +132,9 @@ func LintAST(module ModuleAST) []Diagnostic {
 		case *FunctionDeclaration:
 			definitions[declaration.Name] = lintDefinition{kind: "function", metadata: declaration.NodeMetadata, nameSpan: declaration.NameSpan}
 		case *ImportDeclaration:
+			if declaration.Include {
+				continue
+			}
 			definitions[declaration.Name] = lintDefinition{kind: "import alias", metadata: declaration.NodeMetadata, nameSpan: declaration.NameSpan}
 		}
 	}
@@ -139,6 +142,8 @@ func LintAST(module ModuleAST) []Diagnostic {
 	var roots []string
 	for _, node := range module.Nodes {
 		switch node := node.(type) {
+		case *ImportDeclaration:
+			roots = append(roots, expressionReferences(node.Inputs)...)
 		case *LetDeclaration:
 			if node.Expression != nil {
 				dependencies[node.Name] = expressionReferences(node.Expression)
@@ -451,7 +456,21 @@ func evaluateModuleASTRuntime(module ModuleAST, state *EvaluationState, entry bo
 			return nil, nil, fmt.Errorf("line %d: %w", line, sourceDiagnostic(astNodeSourcePath(node), astNodeSpan(node), err))
 		}
 		switch declaration := node.(type) {
-		case *TypeDeclaration, *ImportDeclaration:
+		case *TypeDeclaration:
+			continue
+		case *ImportDeclaration:
+			if !declaration.Include {
+				continue
+			}
+			if !entry {
+				return nil, nil, errors.New("imported modules cannot include values")
+			}
+			if err := functionContext.compileReferencedFunctions(declaration.Inputs, nodeIndex, state); err != nil {
+				return nil, nil, err
+			}
+			if err := evaluateInclude(declaration, state, bundle); err != nil {
+				return nil, nil, fmt.Errorf("include %q at %s:%d: %w", declaration.ModulePath, declaration.SourcePath, declaration.Line, err)
+			}
 			continue
 		case *LetDeclaration:
 			if declaration.Parameter {

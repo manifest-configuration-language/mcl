@@ -348,6 +348,18 @@ func openAPISchema(schema *spec.Schema, definitions spec.Definitions, refs map[s
 			return *resolved
 		}
 		*resolved = openAPISchema(definition, definitions, refs, depth+1)
+		// Kubernetes defaults protocol during admission, but the built-in
+		// OpenAPI v2 catalog describes this only in prose. A missing protocol
+		// and an explicit TCP must identify the same associative list item.
+		// Do not rewrite the manifest or apply this to arbitrary CRD fields.
+		if ref == "#/definitions/io.k8s.api.core.v1.ServicePort" || ref == "#/definitions/io.k8s.api.core.v1.ContainerPort" {
+			for i := range resolved.Fields {
+				field := &resolved.Fields[i]
+				if field.Name == "protocol" && !field.Type.DefaultSet {
+					field.Type.DefaultSet, field.Type.DefaultJSON = true, `"TCP"`
+				}
+			}
+		}
 
 		return *resolved
 	}

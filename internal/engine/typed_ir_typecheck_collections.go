@@ -91,6 +91,9 @@ func typePrimitiveMapExpression(unit *typedUnit, expression Expr, inferred Resol
 
 		return typedNode{}, false
 	}
+	if len(node.Updates) > 0 {
+		return typeUpdates(unit, node, context)
+	}
 	if !isStaticMapType(inferred, context.types) {
 		return typedNode{}, false
 	}

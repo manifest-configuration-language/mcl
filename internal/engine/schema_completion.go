@@ -252,7 +252,26 @@ func newSchemaCompletionLoader(root, modulePath, source string, files *projectFi
 	}
 }
 
+type KubernetesFieldCompletion struct {
+	Name        string
+	Type        string
+	Description string
+	Enum        []string
+}
+
 func KubernetesSchemaFieldCompletions(source, placeholder string) []string {
+	details := KubernetesSchemaCompletionDetails(source, placeholder)
+	if details == nil {
+		return nil
+	}
+	fields := make([]string, len(details))
+	for i, detail := range details {
+		fields[i] = detail.Name
+	}
+	return fields
+}
+
+func KubernetesSchemaCompletionDetails(source, placeholder string) []KubernetesFieldCompletion {
 	module, err := ParseAST(source)
 	if err != nil {
 		return nil
@@ -269,7 +288,7 @@ func KubernetesSchemaFieldCompletions(source, placeholder string) []string {
 	return nil
 }
 
-func kubernetesResourceFieldCompletions(expression Expr, placeholder string, customResources map[customResourceCompletionKey]ResolvedType) ([]string, bool) {
+func kubernetesResourceFieldCompletions(expression Expr, placeholder string, customResources map[customResourceCompletionKey]ResolvedType) ([]KubernetesFieldCompletion, bool) {
 	switch node := expression.(type) {
 	case *NodeExpr:
 		return kubernetesResourceFieldCompletions(node.Body, placeholder, customResources)
@@ -283,13 +302,12 @@ func kubernetesResourceFieldCompletions(expression Expr, placeholder string, cus
 				if !known {
 					return nil, true
 				}
-				fields := make([]string, 0, len(properties))
-				for name := range properties {
+				fields := make([]KubernetesFieldCompletion, 0, len(properties))
+				for _, name := range slices.Sorted(maps.Keys(properties)) {
 					if !slices.Contains(existing, name) {
-						fields = append(fields, name)
+						fields = append(fields, properties[name])
 					}
 				}
-				slices.Sort(fields)
 
 				return fields, true
 			}
@@ -315,7 +333,7 @@ type customResourceCompletionKey struct {
 	kind       string
 }
 
-func kubernetesCompletionSchemaProperties(apiVersion, kind string, fieldPath []string, customResources map[customResourceCompletionKey]ResolvedType) (map[string]struct{}, bool) {
+func kubernetesCompletionSchemaProperties(apiVersion, kind string, fieldPath []string, customResources map[customResourceCompletionKey]ResolvedType) (map[string]KubernetesFieldCompletion, bool) {
 	if customSchema, exists := customResources[customResourceCompletionKey{apiVersion: apiVersion, kind: kind}]; exists {
 		for _, field := range fieldPath {
 			var found bool
@@ -324,9 +342,15 @@ func kubernetesCompletionSchemaProperties(apiVersion, kind string, fieldPath []s
 				return nil, false
 			}
 		}
-		properties := make(map[string]struct{}, len(customSchema.Fields))
+		properties := make(map[string]KubernetesFieldCompletion, len(customSchema.Fields))
 		for _, field := range customSchema.Fields {
-			properties[field.Name] = struct{}{}
+			detail := KubernetesFieldCompletion{Name: field.Name, Type: field.Type.Name}
+			for _, option := range field.Type.Options {
+				if option.StringLiteralKnown {
+					detail.Enum = append(detail.Enum, option.StringLiteral)
+				}
+			}
+			properties[field.Name] = detail
 		}
 
 		return properties, true
@@ -339,9 +363,22 @@ func kubernetesCompletionSchemaProperties(apiVersion, kind string, fieldPath []s
 	if fieldSchema == nil {
 		return nil, false
 	}
-	properties := make(map[string]struct{}, len(fieldSchema.Properties))
-	for name := range fieldSchema.Properties {
-		properties[name] = struct{}{}
+	properties := make(map[string]KubernetesFieldCompletion, len(fieldSchema.Properties))
+	for name, property := range fieldSchema.Properties {
+		detail := KubernetesFieldCompletion{Name: name, Description: property.Description}
+		resolved := resourceSchema.Lookup(append(slices.Clone(fieldPath), name)...)
+		if resolved != nil {
+			detail.Type = strings.Join(resolved.Type, " | ")
+			if detail.Description == "" {
+				detail.Description = resolved.Description
+			}
+			for _, item := range resolved.Enum {
+				if text, ok := item.(string); ok {
+					detail.Enum = append(detail.Enum, text)
+				}
+			}
+		}
+		properties[name] = detail
 	}
 
 	return properties, true

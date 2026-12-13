@@ -58,7 +58,7 @@ func TestLoadUsesLockedHelmDependenciesForAliasesOffline(t *testing.T) {
 		chartDependencies[parentDigest][alias] = testChartDependencyLock{Source: childURL, Version: memcachedVersion}
 	}
 	lockData, err := json.Marshal(testDependencyLock{
-		Version:           4,
+		Version:           5,
 		Toolchain:         testDependencyToolchainLock{},
 		Charts:            map[string]string{parentURL: parentDigest, childURL: childDigest},
 		ChartDependencies: chartDependencies,
@@ -138,7 +138,7 @@ func TestLoadPreservesLockedGrandchildFromBundledChart(t *testing.T) {
 	bundledChildDigest := chartRawDigest(loadedParent.Dependencies()[0])
 	grandchildDigest := content.SHA256(grandchildArchive)
 	lockData, err := json.Marshal(testDependencyLock{
-		Version: 4, Toolchain: testDependencyToolchainLock{},
+		Version: 5, Toolchain: testDependencyToolchainLock{},
 		Charts: map[string]string{parentURL: parentDigest, grandURL: grandchildDigest},
 		ChartDependencies: map[string]map[string]testChartDependencyLock{
 			bundledChildDigest: {testGrandchildName: {Source: grandURL, Version: testChildVersion}},
@@ -217,7 +217,7 @@ func TestLoadUsesCompleteBundleWhenChartLockDigestIsStale(t *testing.T) {
 	parentArchive := testChartArchive(t, parent)
 	parentDigest := content.SHA256(parentArchive)
 	lockData, err := json.Marshal(testDependencyLock{
-		Version:   4,
+		Version:   5,
 		Toolchain: testDependencyToolchainLock{},
 		Charts:    map[string]string{parentURL: parentDigest},
 	})
@@ -278,7 +278,7 @@ func TestLoadAllowsOnlyFullyBundledDependenciesWithoutChartLock(t *testing.T) {
 	parentArchive := testChartArchive(t, parent)
 	parentDigest := content.SHA256(parentArchive)
 	lockData, err := json.Marshal(testDependencyLock{
-		Version:   4,
+		Version:   5,
 		Toolchain: testDependencyToolchainLock{},
 		Charts:    map[string]string{parentURL: parentDigest},
 	})
@@ -313,7 +313,7 @@ func TestLoadAllowsOnlyFullyBundledDependenciesWithoutChartLock(t *testing.T) {
 	unresolvedDigest := content.SHA256(unresolvedArchive)
 	files[".mcl/cache/sha256/"+unresolvedDigest] = &fstest.MapFile{Data: unresolvedArchive}
 	lockData, err = json.Marshal(testDependencyLock{
-		Version:   4,
+		Version:   5,
 		Toolchain: testDependencyToolchainLock{},
 		Charts:    map[string]string{parentURL: unresolvedDigest},
 	})
@@ -351,7 +351,7 @@ func TestLoadKeepsBundledFileDependencyWithVersionMismatch(t *testing.T) {
 	parentArchive := testChartArchive(t, parent)
 	parentDigest := content.SHA256(parentArchive)
 	lockData, err := json.Marshal(testDependencyLock{
-		Version:   4,
+		Version:   5,
 		Toolchain: testDependencyToolchainLock{},
 		Charts:    map[string]string{parentURL: parentDigest},
 	})
@@ -400,7 +400,7 @@ func TestLoadKeepsBundledDependencyWithEmptyRepository(t *testing.T) {
 	parentArchive := testChartArchive(t, parent)
 	parentDigest := content.SHA256(parentArchive)
 	lockData, err := json.Marshal(testDependencyLock{
-		Version:   4,
+		Version:   5,
 		Toolchain: testDependencyToolchainLock{},
 		Charts:    map[string]string{parentURL: parentDigest},
 	})
@@ -451,7 +451,7 @@ func TestLoadResolvesHelmRepositoryAliasFromChartLock(t *testing.T) {
 	parentDigest := content.SHA256(parentArchive)
 	childDigest := content.SHA256(childArchive)
 	lockData, err := json.Marshal(testDependencyLock{
-		Version:   4,
+		Version:   5,
 		Toolchain: testDependencyToolchainLock{},
 		Charts:    map[string]string{parentURL: parentDigest, childURL: childDigest},
 		ChartDependencies: map[string]map[string]testChartDependencyLock{

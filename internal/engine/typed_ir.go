@@ -265,6 +265,7 @@ const (
 	typedExpressionNode
 	typedExpressionFor
 	typedExpressionOverlay
+	typedExpressionUpdates
 	typedExpressionRemoval
 )
 

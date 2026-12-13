@@ -50,3 +50,33 @@ for (const number of [3, 5]) {
 
 const scalarLine = state.doc.line(4);
 assert.equal(foldable(state, scalarLine.from, scalarLine.to), null, "scalar map entries should not fold");
+
+const syntax = `include "./app.mcl" as app with:
+  namespace: "sample"
+let service = resource "v1/Service":
+  metadata:
+    name: "worker"
+  spec:
+    ports:
+      - port: 80
+emit service with:
+  spec:
+    ports:
+      update item where item.port == 80:
+        port: 8080
+`;
+const project = EditorState.create({ doc: syntax, extensions: [mclLanguageSupport()] });
+const patches = ensureSyntaxTree(project, syntax.length, 5000);
+assert.ok(patches);
+const highlightedProject = new Set();
+patches.iterate({ enter(node) {
+  assert.equal(node.type.isError, false, `unexpected project syntax error at ${node.from}`);
+} });
+highlightTree(patches, defaultHighlightStyle, (from, to) => highlightedProject.add(syntax.slice(from, to)));
+for (const token of ["include", "resource", "update", "where"]) {
+  assert.ok(highlightedProject.has(token), `CodeMirror should highlight ${token}`);
+}
+const projectState = project.update({}).state;
+for (const [line, indent] of [[2, 2], [4, 2], [12, 6], [13, 8]]) {
+  assert.equal(getIndentation(projectState, projectState.doc.line(line).from), indent, `indentation for project line ${line}`);
+}

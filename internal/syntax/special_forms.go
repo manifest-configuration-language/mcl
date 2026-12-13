@@ -4,6 +4,12 @@ import "errors"
 
 // A replacement is an operation on a patch entry, never a first-class value.
 func markReplacements(patch *MapExpr) error {
+	patch.Patch = true
+	for _, clause := range patch.Updates {
+		if err := markReplacements(clause.Body); err != nil {
+			return err
+		}
+	}
 	for i := range patch.Entries {
 		entry := &patch.Entries[i]
 		if nested, ok := entry.Value.(*MapExpr); ok {
@@ -40,6 +46,13 @@ func validateSpecialForms(module ModuleAST) error {
 	visit := func(expr Expr) {
 		WalkExpr(expr, func(x Expr) {
 			switch node := x.(type) {
+			case *MapExpr:
+				if len(node.Updates) > 0 && !node.Patch && err == nil {
+					err = syntaxDiagnostic(errors.New("update is only valid in a with: patch"), node.Span)
+				}
+				for _, clause := range node.Updates {
+					bind(clause.Variable, clause.VariableSpan)
+				}
 			case *ReferenceExpr:
 				if node.Name == "replace" && err == nil {
 					err = syntaxDiagnostic(errors.New("replace(value) is only valid as an entry in a with: patch"), node.Span)
@@ -56,6 +69,7 @@ func validateSpecialForms(module ModuleAST) error {
 	for _, decl := range module.Nodes {
 		switch d := decl.(type) {
 		case *ImportDeclaration:
+			visit(d.Inputs)
 			bind(d.Name, d.NameSpan)
 		case *LetDeclaration:
 			bind(d.Name, d.NameSpan)

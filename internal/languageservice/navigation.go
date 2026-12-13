@@ -198,6 +198,9 @@ func navigationTarget(params NavigationParams, snapshot *ProjectSemanticSnapshot
 	if err != nil {
 		return navigationResult{}, false
 	}
+	if target, ok := includeTarget(index, params.Entrypoint, offset, snapshot); ok {
+		return target, true
+	}
 	for _, reference := range index.NamedArguments {
 		if spanContains(reference.Span, offset) {
 			return navigationResult{path: params.Entrypoint, source: params.Source, Span: reference.Declaration}, true

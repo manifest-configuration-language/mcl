@@ -1,0 +1,4 @@
+let result = items with:
+  update item where item.enabled:
+    status: "enabled"
+  - name: "extra"

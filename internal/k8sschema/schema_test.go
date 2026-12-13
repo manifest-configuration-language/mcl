@@ -32,6 +32,7 @@ func TestBuiltinOpenAPISelectsTargetKubernetesVersion(t *testing.T) {
 		kind       string
 		want       bool
 	}{
+		{version: "v1.35.10", apiVersion: "v1", kind: "Service", want: true},
 		{version: "v1.36.4", apiVersion: "scheduling.k8s.io/v1alpha2", kind: workloadKind, want: true},
 		{version: "v1.36.4", apiVersion: "scheduling.k8s.io/v1beta1", kind: workloadKind, want: false},
 		{version: "v1.37.1", apiVersion: "scheduling.k8s.io/v1alpha2", kind: workloadKind, want: false},

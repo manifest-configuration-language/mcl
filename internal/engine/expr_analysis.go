@@ -8,6 +8,17 @@ func expressionReferences(expression Expr) []string {
 			return
 		}
 		switch node := expression.(type) {
+		case *MapExpr:
+			for _, clause := range node.Updates {
+				nested := cloneLocals(locals)
+				nested[clause.Variable] = true
+				visit(clause.Predicate, nested)
+				visit(clause.Body, nested)
+			}
+			for _, entry := range node.Entries {
+				visit(entry.KeyExpr, locals)
+				visit(entry.Value, locals)
+			}
 		case *ReferenceExpr:
 			root := referenceRoot(node.Name)
 			if !locals[root] {
@@ -65,6 +76,10 @@ func walkExprChildren(expression Expr, visit func(Expr)) {
 			visit(child)
 		}
 	case *MapExpr:
+		for _, clause := range node.Updates {
+			visit(clause.Predicate)
+			visit(clause.Body)
+		}
 		for _, entry := range node.Entries {
 			visit(entry.KeyExpr)
 			visit(entry.Value)

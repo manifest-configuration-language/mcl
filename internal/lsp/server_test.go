@@ -916,3 +916,38 @@ emit add(1, 2.0)
 		})
 	}
 }
+
+func TestDocumentEvaluationUsesInventoryVariants(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	inventory := filepath.Join(root, "app.json")
+	uri := (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(root, "main.mcl"))}).String()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, "mcl.toml"), "[[project.entries]]\nglob=\"main.mcl\"\ninventory=\"app.json\"\nvariants_path=\"clusters\"\nvariant_parameter=\"cluster\"\n")
+	write(inventory, `{"clusters":{"blue":{},"red":{}}}`)
+	source := `param cluster: String
+let item =
+  apiVersion: "v1"
+  kind: "ConfigMap"
+  metadata:
+    name: cluster
+emit item
+`
+	module, err := syntax.ParseAST(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads, err := evaluateDocument(t.Context(), uri, source, module, nil)
+	if err != nil || !slices.Contains(reads, inventory) {
+		t.Fatalf("inventory dependency not tracked: %v, %v", reads, err)
+	}
+	write(inventory, `{"clusters":{"blue":{},"red":{"extra":"invalid"}}}`)
+	if _, err := evaluateDocument(t.Context(), uri, source, module, nil); err == nil || !strings.Contains(err.Error(), `variant "red"`) {
+		t.Fatalf("unexpected diagnostic: %v", err)
+	}
+}

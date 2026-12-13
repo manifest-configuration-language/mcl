@@ -6,7 +6,7 @@ import { parser as generatedParser } from "./parser.js";
 export const parser = generatedParser.configure({
   props: [
     styleTags({
-      "import as export type let fn rule emit validate require message using for in if else each descendants where by minMatches match case value param node and or not is with without output schema": tags.keyword,
+      "import include resource update as export type let fn rule emit validate require message using for in if else each descendants where by minMatches match case value param node and or not is with without output schema": tags.keyword,
       "Any Null Bool Int Decimal String List Map Function Node Schema": tags.typeName,
       "true false null": tags.bool,
       Identifier: tags.variableName,
@@ -19,6 +19,11 @@ export const parser = generatedParser.configure({
     }),
     indentNodeProp.add({
       LetBlockDeclaration: continuedIndent(),
+      IncludeDeclaration: continuedIndent(),
+      ResourceExpression: continuedIndent(),
+      OverlayExpression: continuedIndent(),
+      PatchEntry: continuedIndent(),
+      ListUpdate: continuedIndent(),
       Block: continuedIndent({ except: /^\s*else\b/ }),
       IfExpression: continuedIndent({ except: /^\s*else\b/ }),
       ForExpression: continuedIndent(),

@@ -237,6 +237,8 @@ func VisitModuleExpressions(module syntax.ModuleAST, visit func(syntax.Expr)) {
 	}
 	for _, node := range module.Nodes {
 		switch node := node.(type) {
+		case *syntax.ImportDeclaration:
+			visitRoot(node.Inputs)
 		case *syntax.LetDeclaration:
 			visitRoot(node.Expression)
 		case *syntax.FunctionDeclaration:
@@ -418,6 +420,10 @@ func LocalBindingAt(bindings []ScopedLocalBinding, name string, offset int) Loca
 func CollectLocalExprScopes(expression syntax.Expr, add func(string, syntax.SourceSpan, syntax.SourceSpan)) {
 	syntax.WalkExpr(expression, func(expression syntax.Expr) {
 		switch expression := expression.(type) {
+		case *syntax.MapExpr:
+			for _, clause := range expression.Updates {
+				add(clause.Variable, clause.VariableSpan, syntax.SourceSpan{Start: clause.Predicate.ExprSpan().Start, End: clause.Body.Span.End})
+			}
 		case *syntax.ForExpr:
 			add(expression.Variable, expression.VariableSpan, expression.Body.ExprSpan())
 		case *syntax.LambdaExpr:
@@ -438,7 +444,7 @@ type LocalBinding struct {
 func ASTDeclarationInfo(node syntax.ASTNode) (string, int, syntax.SourceSpan, bool) {
 	switch declaration := node.(type) {
 	case *syntax.ImportDeclaration:
-		return declaration.Name, declaration.Line, declaration.NameSpan, true
+		return declaration.Name, declaration.Line, declaration.NameSpan, declaration.Name != ""
 	case *syntax.TypeDeclaration:
 		return declaration.Name, declaration.Line, declaration.NameSpan, true
 	case *syntax.RuleDeclaration:

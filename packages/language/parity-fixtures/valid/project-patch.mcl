@@ -1,0 +1,15 @@
+let resources =
+  - resource "v1/ConfigMap":
+      metadata:
+        name: "example"
+
+let result = resources with:
+  update item where item.metadata.name == "example":
+    metadata:
+      labels:
+        app: "worker"
+  update item where item.metadata.labels.app == "worker":
+    data:
+      name: item.metadata.name
+
+emit each result

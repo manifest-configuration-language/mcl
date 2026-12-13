@@ -32,6 +32,12 @@ func mergeStaticPatch(base, patch ResolvedType, types map[string]ResolvedType, e
 		resolvedBase.Arguments = []ResolvedType{inner}
 		return resolvedBase, true, nil
 	}
+	if m, ok := expression.(*MapExpr); ok && len(m.Updates) > 0 {
+		if resolvedBase.Name != typeList && resolvedBase.Name != typeAny {
+			return ResolvedType{}, false, errors.New("update requires an existing List")
+		}
+		return base, true, nil
+	}
 	if resolvedPatch.Name == typeNull {
 		matches, known := staticTypeAssignable(resolvedPatch, base, types)
 		if known && matches {

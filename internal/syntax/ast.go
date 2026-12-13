@@ -21,6 +21,8 @@ type NodeMetadata struct {
 }
 
 type ImportDeclaration struct {
+	Include bool
+	Inputs  Expr
 	NodeMetadata
 	Name           string
 	ModulePath     string

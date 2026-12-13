@@ -80,6 +80,9 @@ func CompletionForSourceWithProjectImportsWithContext(ctx context.Context, sourc
 func complete(ctx context.Context, source string, position Position, projectRoot, entrypoint string, projectFiles fs.FS, sourcePath string, resolveImport ReferenceImportResolver, readSource ReferenceSourceReader, projectSnapshot *ProjectSemanticSnapshot) []CompletionItem {
 	items := []CompletionItem{
 		{Label: "let", Kind: 14, Detail: "キーワード", Documentation: "現在のモジュールで値を宣言します。"},
+		{Label: "include", Kind: 14, Detail: "キーワード", Documentation: "別ファイルの出力を同じ Bundle へ追加します。"},
+		{Label: "resource", Kind: 14, Detail: "キーワード", Documentation: "GVK を指定して Kubernetes リソースを宣言します。"},
+		{Label: "update", Kind: 14, Detail: "キーワード", Documentation: "with 内で List の要素を一つ選び、更新します。"},
 		{Label: "emit", Kind: 14, Detail: "キーワード", Documentation: "値をレンダリング結果へ追加します。"},
 		{Label: "true", Kind: 14, Detail: "真偽値"},
 		{Label: "false", Kind: 14, Detail: "真偽値"},
@@ -96,6 +99,11 @@ func complete(ctx context.Context, source string, position Position, projectRoot
 		start--
 	}
 	prefix := string(runes[start:end])
+	if start > 0 && resolveImport != nil && strings.TrimSpace(string(runes[:start])) == "" && strings.Contains(source, "include ") {
+		if params := includeParameterCompletions(lines, position.Line, string(runes[:start]), entrypoint, prefix, resolveImport, readSource); len(params) > 0 {
+			return params
+		}
+	}
 	if fields := literalSelectorItems(lines, position.Line, runes, start, end); len(fields) > 0 {
 		return fields
 	}
@@ -112,6 +120,9 @@ func complete(ctx context.Context, source string, position Position, projectRoot
 		candidate[position.Line] = string(runes[:start]) + "member" + string(runes[end:])
 		if parsed, err := AnalyzeSource(strings.Join(candidate, "\n")); err == nil {
 			offset, _ := offsetAtUTF16(source, position)
+			if decl := parsed.importAt(alias, offset); decl != nil && decl.Include {
+				return includeCompletions(entrypoint, decl, prefix, nil, resolveImport, readSource)
+			}
 			if decl := parsed.importAt(alias, offset); decl != nil && strings.HasPrefix(decl.ModulePath, "std:") {
 				var members []CompletionItem
 				for _, fn := range engine.StandardLibraryFunctions() {
@@ -206,7 +217,7 @@ func complete(ctx context.Context, source string, position Position, projectRoot
 		items = append(items, fields...)
 	}
 	if fields := kubernetesSchemaFieldCompletions(position, lines, runes, end); len(fields) != 0 {
-		items = appendFieldCompletions(items, fields)
+		items = append(fields, items...)
 	}
 	filtered := make([]CompletionItem, 0, len(items))
 	seen := make(map[string]bool, len(items))
@@ -540,17 +551,45 @@ func helmSchemaFieldCompletions(ctx context.Context, position Position, lines []
 	return nil
 }
 
-func kubernetesSchemaFieldCompletions(position Position, lines []string, runes []rune, cursor int) []string {
+func kubernetesSchemaFieldCompletions(position Position, lines []string, runes []rune, cursor int) []CompletionItem {
 	line := lines[position.Line]
 	indent := len(line) - len(strings.TrimLeft(line, " "))
-	if indent == 0 || strings.Contains(string(runes[:cursor]), ":") {
+	if indent == 0 {
 		return nil
 	}
 	const placeholder = "__mcl_kubernetes_completion__"
+	key, rawValue, completingValue := strings.Cut(strings.TrimSpace(string(runes[:cursor])), ":")
+	key = strings.TrimSpace(key)
+	if completingValue && !IsMCLIdentifier(key) {
+		return nil
+	}
 	candidateLines := slices.Clone(lines[:position.Line+1])
 	candidateLines[len(candidateLines)-1] = strings.Repeat(" ", indent) + placeholder + ": null"
-
-	return engine.KubernetesSchemaFieldCompletions(strings.Join(candidateLines, "\n"), placeholder)
+	fields := engine.KubernetesSchemaCompletionDetails(strings.Join(candidateLines, "\n"), placeholder)
+	items := make([]CompletionItem, 0, len(fields))
+	for _, field := range fields {
+		if completingValue {
+			if field.Name == key {
+				for _, text := range field.Enum {
+					insert := strconv.Quote(text)
+					if strings.HasPrefix(strings.TrimSpace(rawValue), "\"") {
+						insert = text
+					}
+					items = append(items, CompletionItem{Label: text, InsertText: insert, Kind: 20, Detail: field.Type, Documentation: field.Description})
+				}
+			}
+			continue
+		}
+		item := CompletionItem{Label: field.Name, Kind: 10, Detail: field.Type, Documentation: field.Description}
+		if !IsMCLIdentifier(field.Name) {
+			item.InsertText = strconv.Quote(field.Name)
+		}
+		if len(field.Enum) > 0 {
+			item.Detail += " (" + strings.Join(field.Enum, " | ") + ")"
+		}
+		items = append(items, item)
+	}
+	return items
 }
 
 func appendFieldCompletions(items []CompletionItem, fields []string) []CompletionItem {

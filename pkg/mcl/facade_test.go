@@ -221,7 +221,7 @@ func TestEvaluateFileAndProjectInputsShareUnifiedOptionsAndReadFiles(t *testing.
 	root := t.TempDir()
 	files := map[string]string{
 		"mcl.toml": "",
-		"mcl.lock": `{"version":4}`,
+		"mcl.lock": `{"version":5}`,
 		"child.mcl": `export let prefix = "sample"
 `,
 		"chart/Chart.yaml": `apiVersion: v2
@@ -435,7 +435,7 @@ emit each selected
 
 	// Seed a stale lock entry to verify UpdateLock prunes entries not referenced by requested operations.
 	staleDigest := sha256Hex([]byte("stale"))
-	staleLock := `{"version":4,"toolchain":{},"manifests":{"https://example.test/stale.yaml":"` + staleDigest + `"}}` + "\n"
+	staleLock := `{"version":5,"toolchain":{},"manifests":{"https://example.test/stale.yaml":"` + staleDigest + `"}}` + "\n"
 	lockPath := filepath.Join(root, "mcl.lock")
 	if err := os.WriteFile(lockPath, []byte(staleLock), 0o600); err != nil {
 		t.Fatal(err)
@@ -665,9 +665,16 @@ data:
 }
 
 func TestDependencyEntrypointUnionIsAtomic(t *testing.T) {
+	var firstRequests atomic.Int32
+	var changed atomic.Bool
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/first.yaml":
+			firstRequests.Add(1)
+			if changed.Load() {
+				_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: different\n"))
+				return
+			}
 			_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: first\n"))
 		case "/second.yaml":
 			_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: second\n"))
@@ -752,5 +759,83 @@ func TestDependencyEntrypointUnionIsAtomic(t *testing.T) {
 	}
 	if strings.Contains(readLock(), "/second.yaml") {
 		t.Fatal("single-entry update retained stale dependencies")
+	}
+
+	// Project updates retain other targets on partial refreshes and discard only
+	// dependencies proven stale after a complete inventory evaluation.
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := `[[project.entries]]
+glob = "first/main.mcl"
+variant = "red"
+[project.entries.parameters]
+cluster = "red"
+[[project.entries]]
+glob = "first/main.mcl"
+variant = "blue"
+[project.entries.parameters]
+cluster = "blue"
+`
+	config := filepath.Join(root, "mcl.toml")
+	write(config, first+"\n[[project.entries]]\nglob=\"second/main.mcl\"\nvariant=\"blue\"\n")
+	write(a, "import \"std:manifest\" as manifest\nparam cluster: String\nemit manifest.loadOne(\""+server.URL+"/first.yaml\")\n")
+	entry("second")
+	all := mcl.ProjectRequest{Directory: root, Jobs: 2, Operation: mcl.OperationCreate}
+	firstRequests.Store(0)
+	if err := mcl.UpdateProject(t.Context(), all); err != nil {
+		t.Fatal(err)
+	}
+	if firstRequests.Load() != 1 {
+		t.Fatalf("shared source requested %d times", firstRequests.Load())
+	}
+	locked := readLock()
+	if !strings.Contains(locked, "/second.yaml") {
+		t.Fatal("project did not lock second entry")
+	}
+	red := all
+	red.Variant = "red"
+	if err := mcl.UpdateProject(t.Context(), red); err != nil {
+		t.Fatal(err)
+	}
+	if readLock() != locked {
+		t.Fatal("partial variant update removed another variant's dependencies")
+	}
+	request.Parameters = map[string]jsontext.Value{"cluster": jsontext.Value(`"red"`)}
+	if err := mcl.UpdateLock(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	if readLock() != locked {
+		t.Fatal("individual update removed another entry's dependencies")
+	}
+	if err := os.RemoveAll(filepath.Join(root, ".mcl")); err != nil {
+		t.Fatal(err)
+	}
+	firstRequests.Store(0)
+	fetch := all
+	fetch.DependencyMode = mcl.DependencyModeLockedFetch
+	if _, err := mcl.EvaluateProject(t.Context(), fetch, false); err != nil {
+		t.Fatal(err)
+	}
+	if firstRequests.Load() != 1 || readLock() != locked {
+		t.Fatalf("locked fetch made %d requests or modified lock", firstRequests.Load())
+	}
+	changed.Store(true)
+	if err := mcl.UpdateProject(t.Context(), all); err == nil || !strings.Contains(err.Error(), "digest changed") {
+		t.Fatalf("changed pin: %v", err)
+	}
+	if readLock() != locked {
+		t.Fatal("changed dependency modified lock")
+	}
+	changed.Store(false)
+	write(config, first)
+	if err := mcl.UpdateProject(t.Context(), all); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(readLock(), "/second.yaml") {
+		t.Fatal("full update retained an unreferenced dependency")
 	}
 }
