@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -74,12 +75,12 @@ func enableProjectCommands(root *cobra.Command) {
 			if !all {
 				return singleRun(c, args)
 			}
-			return projectCommand(c)
+			return projectCommand(c.Context(), c)
 		}
 	}
 }
 
-func projectCommand(c *cobra.Command) error {
+func projectCommand(ctx context.Context, c *cobra.Command) error {
 	flags := c.Flags()
 	name := c.Name()
 	directory, _ := flags.GetString("project-dir")
@@ -89,7 +90,11 @@ func projectCommand(c *cobra.Command) error {
 		return errors.New("--jobs requires a positive integer")
 	}
 	format, _ := flags.GetString("format")
-	if format != "" && format != "json" && !(name == "render" && format == "yaml") && !(name != "render" && format == "text") {
+	defaultFormat := "text"
+	if name == "render" {
+		defaultFormat = "yaml"
+	}
+	if format != "" && format != "json" && format != defaultFormat {
 		return fmt.Errorf("unsupported project format %q", format)
 	}
 	if name == "entries" {
@@ -135,7 +140,7 @@ func projectCommand(c *cobra.Command) error {
 			return errors.New("diff --all requires --from and --to project directories")
 		}
 		req.DependencyMode = mcl.DependencyModeLockedFetch
-		changes, err := mcl.DiffProjects(c.Context(), from, to, req)
+		changes, err := mcl.DiffProjects(ctx, from, to, req)
 		if err != nil {
 			return err
 		}
@@ -152,7 +157,7 @@ func projectCommand(c *cobra.Command) error {
 		return nil
 	}
 	if name == "update" {
-		return mcl.UpdateProject(c.Context(), req)
+		return mcl.UpdateProject(ctx, req)
 	}
 	if name == "fetch" {
 		if locked, _ := flags.GetBool("locked"); !locked {
@@ -164,7 +169,7 @@ func projectCommand(c *cobra.Command) error {
 	if name == "render" && output == "" {
 		return errors.New("render --all requires --output-dir")
 	}
-	results, err := mcl.EvaluateProject(c.Context(), req, name == "check")
+	results, err := mcl.EvaluateProject(ctx, req, name == "check")
 	if err != nil {
 		return err
 	}

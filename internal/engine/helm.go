@@ -180,7 +180,7 @@ func helmRender(arguments []RuntimeValue, state *EvaluationState) (RuntimeValue,
 		return RuntimeValue{}, err
 	}
 	if chartName != "" && !loaded.MatchesName(chartName) {
-		return RuntimeValue{}, fmt.Errorf("Helm repository archive does not contain chart %q", chartName)
+		return RuntimeValue{}, fmt.Errorf("helm repository archive does not contain chart %q", chartName)
 	}
 	prepared, err := prepareHelmRender(loaded, options, projectRoot)
 	if err != nil {

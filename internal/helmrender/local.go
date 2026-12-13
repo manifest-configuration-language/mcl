@@ -83,7 +83,7 @@ func localDependencySource(lock *dependency.Lock, requirement *v2.Dependency) (s
 // archives, so checkout contents and the dependency cache are never modified.
 func LocalFilesForExport(request LoadRequest) (map[string][]byte, error) {
 	if request.Lock == nil || request.Lock.IsUpdate() || request.Lock.IsLockedFetch() {
-		return nil, errors.New("Helm chart export requires an offline dependency lock")
+		return nil, errors.New("helm chart export requires an offline dependency lock")
 	}
 	request.exportFiles = make(map[string][]byte)
 	loaded, err := Load(request)

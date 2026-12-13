@@ -57,7 +57,7 @@ func (p *Parser) listUpdates(indent int) (parsedValue, error) {
 		}
 		mapping, ok := body.Expression.(*MapExpr)
 		if !ok || len(mapping.Updates) != 0 {
-			return parsedValue{}, syntaxDiagnostic(errors.New("List update requires a Map body"), line.span)
+			return parsedValue{}, syntaxDiagnostic(errors.New("list update requires a Map body"), line.span)
 		}
 		if len(block.Updates) == 0 {
 			block.Span.Start = tokens[0].span.Start

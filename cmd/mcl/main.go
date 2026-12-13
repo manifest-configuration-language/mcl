@@ -857,15 +857,19 @@ type operationOutputManifestEntry struct {
 }
 
 func validateManagedDirectory(directory string, nested bool) error {
-	entries, err := os.ReadDir(directory)
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return fmt.Errorf("open operation output directory: %w", err)
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return fmt.Errorf("read operation output directory: %w", err)
 	}
 	if len(entries) == 0 {
 		return nil
 	}
-	manifestPath := filepath.Join(directory, operationOutputManifestName)
-	manifestInfo, err := os.Lstat(manifestPath)
+	manifestInfo, err := root.Lstat(operationOutputManifestName)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("refusing to replace non-empty operation output directory without %s", operationOutputManifestName)
@@ -876,7 +880,7 @@ func validateManagedDirectory(directory string, nested bool) error {
 	if !manifestInfo.Mode().IsRegular() {
 		return errors.New("operation output manifest is not a regular file")
 	}
-	manifestBytes, err := os.ReadFile(manifestPath)
+	manifestBytes, err := root.ReadFile(operationOutputManifestName)
 	if err != nil {
 		return fmt.Errorf("read operation output manifest: %w", err)
 	}
@@ -901,18 +905,13 @@ func validateManagedDirectory(directory string, nested bool) error {
 			allowedDirs[filepath.ToSlash(d)] = true
 		}
 	}
-	err = filepath.WalkDir(directory, func(filename string, entry fs.DirEntry, walkErr error) error {
+	err = fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if filename == directory {
+		if name == "." {
 			return nil
 		}
-		rel, err := filepath.Rel(directory, filename)
-		if err != nil {
-			return err
-		}
-		name := filepath.ToSlash(rel)
 		if entry.IsDir() && allowedDirs[name] {
 			return nil
 		}
@@ -927,7 +926,7 @@ func validateManagedDirectory(directory string, nested bool) error {
 		if name == operationOutputManifestName {
 			return nil
 		}
-		content, err := os.ReadFile(filename)
+		content, err := root.ReadFile(filepath.FromSlash(name))
 		if err != nil {
 			return fmt.Errorf("read managed operation output file %q: %w", name, err)
 		}

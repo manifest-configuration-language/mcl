@@ -267,7 +267,7 @@ func (p *pendingEvaluation) runRules(ctx context.Context, scope string, rules []
 		// Policy modules have no network-capable resolver. They use the same
 		// evaluator and exported Rule values as an ordinary import.
 		loader := moduleLoader{ctx: ctx, root: p.loader.root, files: p.loader.files, kubernetesVersion: p.loader.kubernetesVersion, crdSchemas: p.loader.crdSchemas}
-		exports, output, state, err := loader.evaluateRuntime(module, false) //nolint:contextcheck // The module loader passes ctx to the rule module.
+		exports, output, state, err := loader.evaluateRuntime(module, false)
 		if err != nil {
 			return fmt.Errorf("policy %q: %w", r.Module, err)
 		}
@@ -288,7 +288,7 @@ func (p *pendingEvaluation) runRules(ctx context.Context, scope string, rules []
 		// The final output is already resolved. Do not walk it again as if it
 		// were a fresh Bundle (that would re-index refs across application owners).
 		state.ActiveRules = map[*runtimeRuleIdentity]bool{}
-		if err := validateRuntimeRule(validation, state, func(v *RuntimeValue) error {
+		if err := validateRuntimeRule(validation, state, func(v *RuntimeValue) error { //nolint:contextcheck // The rule evaluation state inherits ctx from the module loader above.
 			if !runtimeValueHasDeferred(*v) {
 				return nil
 			}

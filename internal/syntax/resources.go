@@ -13,7 +13,7 @@ import (
 func (p *Parser) resource(span SourceSpan, indent, line int) (parsedValue, error) {
 	tokens := p.sourceTokenLexemesInSpan(span)
 	if len(tokens) != 3 || tokens[1].lexeme.kind != sourceLexemeLiteral || p.sourceTokenLexemeText(tokens[2]) != ":" {
-		return parsedValue{}, syntaxDiagnostic(errors.New("expected resource \"apiVersion/Kind\":"), span)
+		return parsedValue{}, syntaxDiagnostic(errors.New("expected resource \"apiVersion/Kind\": followed by a body"), span)
 	}
 	gvk, err := strconv.Unquote(p.sourceTokenLexemeText(tokens[1]))
 	split := strings.LastIndexByte(gvk, '/')

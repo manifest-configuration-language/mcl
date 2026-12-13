@@ -61,7 +61,7 @@ func loadStaticHelmfile(files *projectFilesystem, path string) (*staticHelmfile,
 		return nil, errors.New("expected a single static Helmfile document")
 	}
 	if len(file.Releases) == 0 {
-		return nil, errors.New("Helmfile has no releases")
+		return nil, errors.New("helmfile has no releases")
 	}
 	seen := make(map[string]bool)
 	for _, repo := range file.Repositories {
@@ -102,7 +102,7 @@ func (file *staticHelmfile) source(r staticRelease) (releaseSource, error) {
 			}
 		}
 	}
-	return releaseSource{}, fmt.Errorf("Helmfile release %q has unknown repository/chart %q", r.Name, r.Chart)
+	return releaseSource{}, fmt.Errorf("helmfile release %q has unknown repository/chart %q", r.Name, r.Chart)
 }
 
 func releaseValues(files *projectFilesystem, path string, release staticRelease) (map[string]any, error) {
@@ -114,7 +114,7 @@ func releaseValues(files *projectFilesystem, path string, release staticRelease)
 		switch v := item.(type) {
 		case string:
 			if strings.HasSuffix(v, ".gotmpl") || strings.Contains(v, "://") {
-				return nil, errors.New("Helmfile requires static local values paths")
+				return nil, errors.New("helmfile requires static local values paths")
 			}
 			target, resolveErr := files.resolveModuleImport(path, v)
 			if resolveErr != nil {
@@ -124,7 +124,7 @@ func releaseValues(files *projectFilesystem, path string, release staticRelease)
 		case map[string]any:
 			data, err = yaml.Marshal(v)
 		default:
-			return nil, errors.New("Helmfile values must be a local filename or map")
+			return nil, errors.New("helmfile values must be a local filename or map")
 		}
 		if err != nil {
 			return nil, err
@@ -190,7 +190,7 @@ func helmReleaseFromHelmfile(args []RuntimeValue, state *EvaluationState) (Runti
 		}
 		return docs.List[0], nil
 	}
-	return RuntimeValue{}, fmt.Errorf("Helmfile release %q/%q not found", args[2].TextValue(), args[1].TextValue())
+	return RuntimeValue{}, fmt.Errorf("helmfile release %q/%q not found", args[2].TextValue(), args[1].TextValue())
 }
 
 func (s releaseSource) resolve(lock *dependency.Lock) (string, error) {
@@ -285,7 +285,7 @@ func ExportHelmfile(ctx context.Context, filename, destination string) error {
 			return err
 		}
 		if src.Repository != "" && !chart.MatchesName(src.Chart) {
-			return fmt.Errorf("Helm repository archive does not contain chart %q", src.Chart)
+			return fmt.Errorf("helm repository archive does not contain chart %q", src.Chart)
 		}
 		archive := content.SHA256(data) + ".tgz"
 		if !written[archive] {

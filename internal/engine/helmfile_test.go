@@ -15,6 +15,24 @@ import (
 	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
 )
 
+func helmFixtureWriter(t *testing.T, directory string) func(string, []byte) {
+	t.Helper()
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	return func(path string, data []byte) {
+		t.Helper()
+		if err := root.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := root.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestStaticHelmfileOfflineRenderAndExport(t *testing.T) {
 	t.Parallel()
 	const repository = "https://example.test/charts"
@@ -59,16 +77,7 @@ let updated = rendered with:
 emit each updated
 `
 	root := t.TempDir()
-	write := func(path string, data []byte) {
-		t.Helper()
-		name := filepath.Join(root, path)
-		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(name, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	write := helmFixtureWriter(t, root)
 	read := func(path string) []byte {
 		t.Helper()
 		data, err := os.ReadFile(filepath.Join(root, path))
@@ -220,16 +229,7 @@ spec:
 		t.Fatal(err)
 	}
 	digest := content.SHA256(archive)
-	write := func(name string, data []byte) {
-		t.Helper()
-		full := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, data, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	write := helmFixtureWriter(t, root)
 	write(".mcl/cache/sha256/"+digest, archive)
 	pin := dependency.ProjectSchema{Variant: "red", Group: "steady", Provider: "operators/main.mcl", Kind: "Widget", APIVersion: "example.test/v1", Plural: "widgets", Scope: "Namespaced", SHA256: content.SHA256([]byte(schema)), ChartDigest: digest}
 	fixture := map[string]any{"version": dependency.LockFormatVersion, "charts": map[string]string{"https://example.test/widget-operator-1.0.0.tgz": digest}, "projectSchemas": []dependency.ProjectSchema{pin}}

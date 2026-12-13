@@ -13,17 +13,17 @@ type repositoryLocks map[string]map[string]map[string]string
 func ValidateRepositorySource(repository, name, version string) error {
 	u, err := ValidatedManifestURL(repository)
 	if err != nil || u.RawQuery != "" || u.ForceQuery {
-		return errors.New("Helm repository must be an HTTPS URL without query or fragment")
+		return errors.New("helm repository must be an HTTPS URL without query or fragment")
 	}
 	return ValidateFixedChart(name, version)
 }
 
 func ValidateFixedChart(name, version string) error {
 	if name == "" || strings.ContainsAny(name, "/\\: \n\t") || name == ".." || name == "." {
-		return errors.New("Helm chart requires a single chart name")
+		return errors.New("helm chart requires a single chart name")
 	}
 	if _, err := semver.StrictNewVersion(strings.TrimPrefix(version, "v")); err != nil {
-		return fmt.Errorf("Helm chart requires a fixed semantic version, got %q", version)
+		return fmt.Errorf("helm chart requires a fixed semantic version, got %q", version)
 	}
 	return nil
 }
@@ -58,7 +58,7 @@ func (lock *Lock) loadRepositories(entries repositoryLocks) error {
 // RepositoryChart returns the pinned archive URL. Only update can consult an index.
 func (lock *Lock) RepositoryChart(repository, name, version string) (string, error) {
 	if lock == nil {
-		return "", errors.New("Helm repository requires dependency locking")
+		return "", errors.New("helm repository requires dependency locking")
 	}
 	if err := ValidateRepositorySource(repository, name, version); err != nil {
 		return "", err
@@ -87,7 +87,7 @@ func (lock *Lock) verifyHelmRepositories(previous *Lock) error {
 			for version, archive := range versions {
 				old := previous.helmRepositories[repo][name][version]
 				if old != "" && previous.charts[old] != lock.charts[archive] {
-					return fmt.Errorf("Helm repository %q chart %q version %q changed SHA-256 digest", repo, name, version)
+					return fmt.Errorf("helm repository %q chart %q version %q changed SHA-256 digest", repo, name, version)
 				}
 			}
 		}

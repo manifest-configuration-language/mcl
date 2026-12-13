@@ -558,7 +558,7 @@ func startProjectEvaluation(ctx context.Context, target preparedEvaluationTarget
 		session:                     &EvaluationSession{Budget: &functionBudget{ctx: ctx}, Allocations: &runtimeAllocationBudget{}},
 		projectSession:              newProjectSession(),
 	}
-	_, runtimeBundle, state, err := loader.evaluateRuntime(target.entry, true) //nolint:contextcheck // moduleLoaderが評価全体のContextを保持します。
+	_, runtimeBundle, state, err := loader.evaluateRuntime(target.entry, true)
 	if err != nil {
 		return nil, err
 	}
