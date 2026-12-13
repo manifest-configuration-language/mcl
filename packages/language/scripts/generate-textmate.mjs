@@ -36,7 +36,10 @@ const operatorKeywords = uniqueSorted([
   ...keywordsIn(ruleBody("UnaryExpression")),
   ...keywordsIn(ruleBody("BinaryOperator")),
 ]);
-const excluded = new Set([...typeKeywords, ...constantKeywords, ...operatorKeywords]);
+// These contextual words are also common binding or field names.
+const pathKeywords = ["resource", "include"];
+const patchKeywords = ["update"];
+const excluded = new Set([...typeKeywords, ...constantKeywords, ...operatorKeywords, ...pathKeywords, ...patchKeywords]);
 const controlKeywords = allKeywords.filter((keyword) => !excluded.has(keyword));
 
 function tokenValues(name) {
@@ -58,8 +61,12 @@ const operators = uniqueSorted([...tokenValues("Operator"), ...tokenValues("Minu
   .sort((left, right) => right.length - left.length || left.localeCompare(right));
 const operatorPattern = `(?:${operators.map(escapeRegex).join("|")})`;
 
-textMate.repository.keywords.patterns[0].match = wordPattern(controlKeywords);
-textMate.repository.keywords.patterns[1].match = wordPattern(operatorKeywords);
+textMate.repository.keywords.patterns = [
+  { name: "keyword.control.mcl", match: wordPattern(controlKeywords) },
+  { name: "keyword.operator.mcl", match: wordPattern(operatorKeywords) },
+  { name: "keyword.control.mcl", match: wordPattern(pathKeywords) + '(?=\\s+")' },
+  { name: "keyword.control.mcl", match: wordPattern(patchKeywords) + "(?=\\s+[a-zA-Z_]\\w*\\s+where\\b)" },
+];
 textMate.repository.constants.patterns[0].match = wordPattern(constantKeywords);
 textMate.repository.types.patterns[0].match = wordPattern(typeKeywords);
 textMate.repository.operators.patterns[0].match = operatorPattern;

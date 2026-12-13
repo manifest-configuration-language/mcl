@@ -18,12 +18,15 @@ import (
 )
 
 const (
-	kubernetesSchemaVersion1371      = "v1.37.1"
-	kubernetesSchemaSourceCommit1371 = "f78e722310e50bcaca9276be22276d9e91d91308"
-	kubernetesSchemaSHA2561371       = "465276aedf437726de5a6ed23a41b86d78bb0d347edf251a755ae26a93cdd8a6"
-	kubernetesSchemaVersion1364      = "v1.36.4"
-	kubernetesSchemaSourceCommit1364 = "bb826b1d48562f110659e64e8ec444327433db95"
-	kubernetesSchemaSHA2561364       = "dcede2063da1d7ad62ecb5af8adb6d7fabd0b52385a7fa0048afb491dac90450"
+	kubernetesSchemaVersion13510      = "v1.35.10"
+	kubernetesSchemaSourceCommit13510 = "ae6fece6fea92ecfcccd13af7d5f2ea8cb9b33fe"
+	kubernetesSchemaSHA25613510       = "483500149ee52ce5753d75f5639101d985bb4f5e902cc05b1ba7627465d62446"
+	kubernetesSchemaVersion1371       = "v1.37.1"
+	kubernetesSchemaSourceCommit1371  = "f78e722310e50bcaca9276be22276d9e91d91308"
+	kubernetesSchemaSHA2561371        = "465276aedf437726de5a6ed23a41b86d78bb0d347edf251a755ae26a93cdd8a6"
+	kubernetesSchemaVersion1364       = "v1.36.4"
+	kubernetesSchemaSourceCommit1364  = "bb826b1d48562f110659e64e8ec444327433db95"
+	kubernetesSchemaSHA2561364        = "dcede2063da1d7ad62ecb5af8adb6d7fabd0b52385a7fa0048afb491dac90450"
 )
 
 const (
@@ -40,6 +43,15 @@ var kubernetesSchemaArtifact []byte
 //
 //go:embed data/kubernetes-v1.36.4.swagger.json.gz
 var kubernetesSchemaArtifact1364 []byte
+
+// Source: https://raw.githubusercontent.com/kubernetes/kubernetes/ae6fece6fea92ecfcccd13af7d5f2ea8cb9b33fe/api/openapi-spec/swagger.json
+//
+//go:embed data/kubernetes-v1.35.10.swagger.json.gz
+var kubernetesSchemaArtifact13510 []byte
+
+var loadSchemaCatalog13510 = sync.OnceValues(func() (*schemaCatalog, error) {
+	return buildSchemaCatalog(kubernetesSchemaVersion13510, kubernetesSchemaSourceCommit13510, kubernetesSchemaSHA25613510, kubernetesSchemaArtifact13510)
+})
 
 type schemaCatalog struct {
 	version     string
@@ -75,7 +87,7 @@ func NormalizeKubernetesVersion(version string) (string, error) {
 		return DefaultKubernetesVersion, nil
 	}
 	switch version {
-	case kubernetesSchemaVersion1364, kubernetesSchemaVersion1371:
+	case kubernetesSchemaVersion13510, kubernetesSchemaVersion1364, kubernetesSchemaVersion1371:
 		return version, nil
 	default:
 		return "", fmt.Errorf("unsupported Kubernetes schema version %q; supported versions are %s", version, strings.Join(SupportedKubernetesVersions(), ", "))
@@ -84,7 +96,7 @@ func NormalizeKubernetesVersion(version string) (string, error) {
 
 // SupportedKubernetesVersionsはこのMCL buildに含まれるversionを返します。
 func SupportedKubernetesVersions() []string {
-	return []string{kubernetesSchemaVersion1364, kubernetesSchemaVersion1371}
+	return []string{kubernetesSchemaVersion13510, kubernetesSchemaVersion1364, kubernetesSchemaVersion1371}
 }
 
 // BuiltinOpenAPIは対象KubernetesバージョンのSchemaを返します。
@@ -100,6 +112,8 @@ func BuiltinOpenAPIForVersion(version, apiVersion, kind string) (*OpenAPISchema,
 	}
 	var catalog *schemaCatalog
 	switch version {
+	case kubernetesSchemaVersion13510:
+		catalog, err = loadSchemaCatalog13510()
 	case kubernetesSchemaVersion1364:
 		catalog, err = loadSchemaCatalog1364()
 	default:

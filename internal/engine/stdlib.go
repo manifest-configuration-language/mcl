@@ -112,6 +112,8 @@ func init() {
 		{name: fnFilter, module: stdlibListModule, exportName: fnFilter, parameters: []string{paramValues, "predicate"}, documentation: "条件に一致する要素だけをリストに残します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder, deferred: builtinDeferredEvaluationPredicate},
 		{name: fnExactlyOne, module: stdlibListModule, exportName: fnExactlyOne, parameters: []string{paramValues, "predicate"}, documentation: "条件に一致する要素が1つであることを確認して返します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder, deferred: builtinDeferredEvaluationPredicate},
 		{name: fnFold, module: stdlibListModule, exportName: fnFold, parameters: []string{paramValues, "initial", "combine"}, documentation: "初期値と関数を使ってリストの要素を1つの値にまとめます。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder},
+		{name: fnMapKeys, module: "std:map", exportName: "keys", parameters: []string{"mapping"}, documentation: "マップのキーを辞書順のList<String>で返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticMapKeysBuiltin, pureEvaluation: evaluateMapKeysBuiltin},
+		{name: fnStringSplit, module: stdlibStringModule, exportName: "split", parameters: []string{"text", "separator"}, documentation: "文字列を区切り文字列で分割し、List<String>で返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticStringSplitBuiltin, pureEvaluation: evaluateStringSplitBuiltin},
 		{name: fnKeyOf, module: "std:map", exportName: fnKeyOf, parameters: []string{"mapping", paramKey}, documentation: "マップに指定したキーが存在することを確認し、そのキーを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticKeyOfBuiltin, pureEvaluation: evaluateKeyOfBuiltin},
 		{name: fnStringJoin, module: stdlibStringModule, exportName: "join", parameters: []string{paramValues, "separator"}, documentation: "StringのListを指定したseparatorで連結します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticStringJoinBuiltin, pureEvaluation: evaluateStringJoinBuiltin},
 		{name: fnStringTrim, module: stdlibStringModule, exportName: "trim", parameters: []string{paramValue}, documentation: "文字列の前後にあるUnicode whitespaceを削除します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticStringTrimBuiltin, pureEvaluation: evaluateStringTrimBuiltin},
@@ -119,6 +121,7 @@ func init() {
 		{name: fnManifestLoad, module: "std:manifest", exportName: "load", parameters: []string{paramSource}, documentation: "指定したソースからManifestを読み込みます。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
 		{name: fnManifestMerge, module: "std:manifest", exportName: "merge", parameters: []string{"base", "patch"}, documentation: "Kubernetes Schema のマージ規則に従ってリソースを合成します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferManifestMerge},
 		{name: fnManifestLoadOne, module: "std:manifest", exportName: "loadOne", parameters: []string{paramSource}, documentation: "指定したソースから単一のManifestを読み込みます。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
+		{name: fnHelmRelease, module: "std:helm", exportName: "releaseFromHelmfile", parameters: []string{"file", "name", "namespace"}, documentation: "静的なHelmfileのリリースからsourceとoptionsを取得します。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
 		{name: fnHelmRender, module: "std:helm", exportName: "render", parameters: []string{paramSource, "options"}, documentation: "指定したHelmチャートをレンダリングします。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
 		{name: "lifecycle.withIdentity", module: "std:lifecycle", exportName: "withIdentity", parameters: []string{paramValue, "identity"}, documentation: "Lifecycleが設定された値に操作間で共通の論理キーを設定します。同じArtifactには同じキー、異なるArtifactには異なるキーを指定してください。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticLifecycleWithIdentity, pureEvaluation: lifecycleWithIdentity},
 		{name: fnLifecycleAttach, module: "std:lifecycle", exportName: "attach", parameters: []string{paramValue, "options"}, documentation: "値にLifecycleイベントを関連付けます。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticLifecycleAttachBuiltin, pureEvaluation: lifecycleAttach},
@@ -294,6 +297,8 @@ func callRuntimeAdapter(name string, arguments []RuntimeValue, state *Evaluation
 		return manifestLoad(arguments, state)
 	case fnManifestLoadOne:
 		return manifestLoadOne(arguments, state)
+	case fnHelmRelease:
+		return helmReleaseFromHelmfile(arguments, state)
 	case fnHelmRender:
 		return helmRender(arguments, state)
 	default:
@@ -1072,6 +1077,13 @@ func mergeWithPolicy(base, patch RuntimeValue, kubernetes bool, budgets ...*func
 		return RuntimeValue{}, err
 	}
 	if base.Kind() == Node && base.Base != nil {
+		if base.Value.Resource != "" {
+			for _, entry := range patchContents.Map {
+				if entry.Key == "apiVersion" || entry.Key == "kind" {
+					return RuntimeValue{}, errors.New("cannot override a resource apiVersion or kind")
+				}
+			}
+		}
 		merged, err := mergeWithPolicy(*base.Base, patch, kubernetes, budget)
 		if err != nil {
 			return RuntimeValue{}, err
@@ -1080,6 +1092,9 @@ func mergeWithPolicy(base, patch RuntimeValue, kubernetes bool, budgets ...*func
 		base.Value.OmitSourceSnippet = base.Value.OmitSourceSnippet || merged.Metadata().OmitSourceSnippet
 
 		return base, nil
+	}
+	if patch.updates != nil {
+		return patch.updates.apply(base)
 	}
 	listKindsMatch := (baseContents.Kind() == List || baseContents.Kind() == AdapterBundle) && (patchContents.Kind() == List || patchContents.Kind() == AdapterBundle)
 	if baseContents.Kind() != patchContents.Kind() && !listKindsMatch {
@@ -1223,6 +1238,9 @@ func mergeWithPolicy(base, patch RuntimeValue, kubernetes bool, budgets ...*func
 // Inserting a new subtree must not bypass the presence check of any
 // nested replace entry. A replacement is never ordinary user data.
 func checkNewSubtree(value RuntimeValue) error {
+	if value.updates != nil {
+		return errors.New("update requires an existing List")
+	}
 	for _, entry := range runtimeMapContents(value).Map {
 		if entry.Replace {
 			return sourceDiagnostic(entry.KeySourcePath, entry.KeySpan, fmt.Errorf("replace requires an existing field %q", entry.Key))

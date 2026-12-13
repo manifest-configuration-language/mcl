@@ -76,6 +76,8 @@ type ListExpr struct {
 
 // MapExprはMap expressionを表します。
 type MapExpr struct {
+	Updates []ListUpdate
+	Patch   bool
 	ExprBase
 	Entries []ExprMapEntry
 }
@@ -174,6 +176,7 @@ type ForExpr struct {
 
 // NodeExprはNode expressionを表します。
 type NodeExpr struct {
+	Resource string
 	ExprBase
 	Body Expr
 }
@@ -228,6 +231,9 @@ func WalkExpr(expression Expr, visit func(Expr)) {
 	case *ListExpr:
 		children = node.Items
 	case *MapExpr:
+		for _, clause := range node.Updates {
+			children = append(children, clause.Predicate, clause.Body)
+		}
 		for _, entry := range node.Entries {
 			if entry.KeyExpr != nil {
 				children = append(children, entry.KeyExpr)

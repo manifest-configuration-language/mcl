@@ -237,7 +237,7 @@ func parseASTWithLexedTokens(source string, tokens []sourceToken) (module Module
 			continue
 		}
 		if keyword == "validate" && !header.exported {
-			if phase < 2 {
+			if phase < 2 && !hasInclude(module) {
 				return ModuleAST{}, fmt.Errorf("line %d: validate statements must follow emit statements", lineToken.lineNumber)
 			}
 			validation, err := parser.validation(lineToken, lineTokens)
@@ -260,6 +260,21 @@ func parseASTWithLexedTokens(source string, tokens []sourceToken) (module Module
 }
 
 func (p *Parser) parseTopLevelDeclaration(lineToken sourceToken, header topLevelHeader, keyword string, lineTokens []sourceToken, module *ModuleAST, phase *int, parametersStarted, definitionsStarted *bool) (bool, error) {
+	if keyword == "include" && !header.exported {
+		if *phase == 3 {
+			return true, fmt.Errorf("line %d: include must precede validate statements", lineToken.lineNumber)
+		}
+		declaration, err := p.include(lineToken, lineTokens)
+		if err != nil {
+			return true, fmt.Errorf("line %d: %w", lineToken.lineNumber, err)
+		}
+		*definitionsStarted = true
+		if *phase == 0 {
+			*phase = 1
+		}
+		module.Nodes = append(module.Nodes, declaration)
+		return true, nil
+	}
 	if keyword == "import" && !header.exported {
 		if *phase != 0 {
 			return true, fmt.Errorf("line %d: imports must precede definitions", lineToken.lineNumber)

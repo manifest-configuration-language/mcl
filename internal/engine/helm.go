@@ -15,6 +15,7 @@ import (
 
 	"github.com/manifest-configuration-language/mcl/internal/dependency"
 	"github.com/manifest-configuration-language/mcl/internal/helmrender"
+	"github.com/manifest-configuration-language/mcl/internal/k8sschema"
 )
 
 type helmRenderCacheValue struct {
@@ -133,8 +134,8 @@ func helmRender(arguments []RuntimeValue, state *EvaluationState) (RuntimeValue,
 	if err := parentContext.Err(); err != nil {
 		return RuntimeValue{}, err
 	}
-	if len(arguments) != 2 || arguments[0].Kind() != String || arguments[1].Kind() != Map {
-		return RuntimeValue{}, errors.New("helm.render expects a source String and an options Map")
+	if len(arguments) != 2 || (arguments[0].Kind() != String && arguments[0].Kind() != Map) || arguments[1].Kind() != Map {
+		return RuntimeValue{}, errors.New("helm.render expects a source String or repository Map and an options Map")
 	}
 	if projectRoot == "" || sourcePath == "" {
 		return RuntimeValue{}, errors.New("helm.render requires file-based evaluation")
@@ -144,6 +145,32 @@ func helmRender(arguments []RuntimeValue, state *EvaluationState) (RuntimeValue,
 	if err != nil {
 		return RuntimeValue{}, err
 	}
+	chartName := ""
+	if arguments[0].Kind() == Map {
+		if _, duplicate := arguments[1].MapLookup("version"); duplicate {
+			return RuntimeValue{}, errors.New("helm.render repository version belongs in source, not options")
+		}
+		src, err := helmMapSource(arguments[0])
+		if err != nil {
+			return RuntimeValue{}, err
+		}
+		chartName, options.version = src.Chart, src.Version
+		// Structured sources use the target project's Kubernetes catalog. Keep
+		// the existing explicit-capabilities contract for string sources.
+		if options.kubeVersion == "" {
+			options.kubeVersion = k8sschema.DefaultKubernetesVersion
+			if state != nil && state.Module != nil && state.Module.KubernetesVersion != "" {
+				options.kubeVersion = state.Module.KubernetesVersion
+			}
+		}
+		if options.apiVersions == nil {
+			options.apiVersions = []string{}
+		}
+		source, err = src.resolve(dependencies)
+		if err != nil {
+			return RuntimeValue{}, err
+		}
+	}
 	options.allowNondeterministicOutput = state != nil && state.Module != nil && state.Module.AllowNondeterministicOutput
 	if operationOverride != "" {
 		options.operation = operationOverride
@@ -151,6 +178,9 @@ func helmRender(arguments []RuntimeValue, state *EvaluationState) (RuntimeValue,
 	loaded, err := loadHelmChart(source, options, projectRoot, sourcePath, dependencies, files)
 	if err != nil {
 		return RuntimeValue{}, err
+	}
+	if chartName != "" && !loaded.MatchesName(chartName) {
+		return RuntimeValue{}, fmt.Errorf("helm repository archive does not contain chart %q", chartName)
 	}
 	prepared, err := prepareHelmRender(loaded, options, projectRoot)
 	if err != nil {
@@ -277,6 +307,9 @@ func buildHelmBundle(rendered helmRenderedChart, allocations *runtimeAllocationB
 			return RuntimeValue{}, fmt.Errorf("parse Helm template %q: %w", path, err)
 		}
 		for documentIndex, document := range documents.ListItems() {
+			if document.Kind() == Null {
+				continue
+			}
 			mappedTemplateFields := false
 			if mappings := rendered.fieldMappings[path]; len(mappings) > 0 {
 				if templateSourcePath, source, ok := helmTemplateSource(chartSourcePath, chartRoot, path, rendered.prepared.chartSourceFiles, filesystems...); ok && bytes.Equal(source, mappings[0].Source) {
@@ -340,6 +373,9 @@ func buildHelmBundle(rendered helmRenderedChart, allocations *runtimeAllocationB
 			return RuntimeValue{}, fmt.Errorf("parse Helm CRD %q: %w", crd.Filename, err)
 		}
 		for _, document := range documents.ListItems() {
+			if document.Kind() == Null {
+				continue
+			}
 			lifecycle := Lifecycle{
 				Events: []string{phaseBootstrap}, Wait: true,
 				Origin: helmLifecycleOrigin(rendered.prepared.chart.Origin, chartRoot, crd.Filename),

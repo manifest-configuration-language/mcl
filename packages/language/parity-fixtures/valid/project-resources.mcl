@@ -1,0 +1,26 @@
+param namespace: String
+
+include "./defaults.mcl"
+include "./agent.mcl" as agent with:
+  namespace: namespace
+
+let resource = resource "v1/Service":
+  metadata:
+    name: "sample"
+    namespace: namespace
+  spec:
+    ports:
+      - name: "http"
+        port: 80
+
+let revised = resource with:
+  spec:
+    ports:
+      update item where item.name == "http":
+        port: 8080
+
+emit revised
+emit resource "apps/v1/Deployment":
+  metadata:
+    name: agent.name
+    namespace: namespace

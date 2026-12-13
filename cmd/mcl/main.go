@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -157,7 +158,7 @@ func run(ctx context.Context, args []string) error {
 		args = append([]string{"version"}, args[1:]...)
 	}
 
-	return newRootCommand(args).ExecuteContext(ctx)
+	return newRootCommand(args).ExecuteContext(ctx) //nolint:contextcheck // Cobra propagates ctx to each RunE via command.Context(), not through the constructor.
 }
 
 func newRootCommand(args []string) *cobra.Command {
@@ -177,6 +178,8 @@ func newRootCommand(args []string) *cobra.Command {
 	root.AddCommand(newUpdateCommand(), newFetchCommand(), newLSPCommand(), newVersionCommand())
 	root.AddCommand(newCompletionCommand())
 	root.AddCommand(newReferenceCommand())
+	enableProjectCommands(root)
+	root.AddCommand(newExportCommand())
 	root.SetArgs(args)
 
 	return root
@@ -351,7 +354,7 @@ func newFormatCommand() *cobra.Command {
 			write, _ := command.Flags().GetBool("write")
 			check, _ := command.Flags().GetBool("check")
 
-			return formatFile(args[0], write, check)
+			return formatSources(args[0], write, check)
 		},
 	}
 	command.Flags().BoolP("write", "w", false, "write formatted source to the input file")
@@ -454,7 +457,7 @@ func newVersionCommand() *cobra.Command {
 			if modified == "" {
 				modified = "unknown"
 			}
-			fmt.Fprintf(os.Stdout, "mcl %s (revision %s, modified %s)\n", mcl.ToolchainVersion, revision, modified)
+			fmt.Fprintf(os.Stdout, "mcl %s (revision %s, modified %s, lock %d)\n", mcl.ToolchainVersion, revision, modified, mcl.LockFormatVersion)
 		},
 	}
 }
@@ -731,6 +734,14 @@ func renderCommand(ctx context.Context, path, phase, operation, outputDir, forma
 }
 
 func writeOperationFiles(outputDir string, files []mcl.RenderedFile) error {
+	return writeManagedOutput(outputDir, files, false)
+}
+
+func validOutputName(name string, nested bool) bool {
+	return fs.ValidPath(name) && filepath.IsLocal(filepath.FromSlash(name)) && !strings.ContainsAny(name, ":\\") && name != "." && name != operationOutputManifestName && (nested || filepath.Base(name) == name)
+}
+
+func writeManagedOutput(outputDir string, files []mcl.RenderedFile, nested bool) error {
 	absoluteDir, err := filepath.Abs(outputDir)
 	if err != nil {
 		return fmt.Errorf("resolve operation output directory: %w", err)
@@ -763,13 +774,18 @@ func writeOperationFiles(outputDir string, files []mcl.RenderedFile) error {
 	manifest := operationOutputManifest{}
 	seen := make(map[string]struct{}, len(files))
 	for _, file := range files {
-		if file.Name == "" || filepath.Base(file.Name) != file.Name || file.Name == "." || file.Name == ".." || file.Name == operationOutputManifestName {
+		if !validOutputName(file.Name, nested) {
 			return fmt.Errorf("invalid operation output filename %q", file.Name)
 		}
 		if _, ok := seen[file.Name]; ok {
 			return fmt.Errorf("duplicate operation output filename %q", file.Name)
 		}
 		seen[file.Name] = struct{}{}
+		if nested {
+			if err := os.MkdirAll(filepath.Join(stageDir, filepath.Dir(file.Name)), 0700); err != nil {
+				return err
+			}
+		}
 		if err := os.WriteFile(filepath.Join(stageDir, file.Name), file.Content, 0o600); err != nil {
 			return fmt.Errorf("write operation output file %q: %w", file.Name, err)
 		}
@@ -808,7 +824,7 @@ func writeOperationFiles(outputDir string, files []mcl.RenderedFile) error {
 	if !info.IsDir() {
 		return fmt.Errorf("operation output path %q is not a directory", outputDir)
 	}
-	if err := validateManagedOperationOutputDirectory(absoluteDir); err != nil {
+	if err := validateManagedDirectory(absoluteDir, nested); err != nil {
 		return err
 	}
 	if err := os.Rename(absoluteDir, backupDir); err != nil {
@@ -840,16 +856,20 @@ type operationOutputManifestEntry struct {
 	SHA256 string `json:"sha256"`
 }
 
-func validateManagedOperationOutputDirectory(directory string) error {
-	entries, err := os.ReadDir(directory)
+func validateManagedDirectory(directory string, nested bool) error {
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return fmt.Errorf("open operation output directory: %w", err)
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return fmt.Errorf("read operation output directory: %w", err)
 	}
 	if len(entries) == 0 {
 		return nil
 	}
-	manifestPath := filepath.Join(directory, operationOutputManifestName)
-	manifestInfo, err := os.Lstat(manifestPath)
+	manifestInfo, err := root.Lstat(operationOutputManifestName)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("refusing to replace non-empty operation output directory without %s", operationOutputManifestName)
@@ -860,7 +880,7 @@ func validateManagedOperationOutputDirectory(directory string) error {
 	if !manifestInfo.Mode().IsRegular() {
 		return errors.New("operation output manifest is not a regular file")
 	}
-	manifestBytes, err := os.ReadFile(manifestPath)
+	manifestBytes, err := root.ReadFile(operationOutputManifestName)
 	if err != nil {
 		return fmt.Errorf("read operation output manifest: %w", err)
 	}
@@ -871,7 +891,7 @@ func validateManagedOperationOutputDirectory(directory string) error {
 
 	managed := map[string]string{operationOutputManifestName: ""}
 	for _, file := range manifest.Files {
-		if file.Name == "" || filepath.Base(file.Name) != file.Name || file.Name == "." || file.Name == ".." || file.Name == operationOutputManifestName || len(file.SHA256) != sha256.Size*2 {
+		if !validOutputName(file.Name, nested) || len(file.SHA256) != sha256.Size*2 {
 			return fmt.Errorf("invalid operation output manifest entry %q", file.Name)
 		}
 		if _, exists := managed[file.Name]; exists {
@@ -879,35 +899,49 @@ func validateManagedOperationOutputDirectory(directory string) error {
 		}
 		managed[file.Name] = file.SHA256
 	}
-	if len(entries) != len(managed) {
-		return errors.New("refusing to replace operation output directory containing unmanaged files")
+	allowedDirs := map[string]bool{}
+	for filename := range managed {
+		for d := filepath.Dir(filename); d != "."; d = filepath.Dir(d) {
+			allowedDirs[filepath.ToSlash(d)] = true
+		}
 	}
-	for _, entry := range entries {
-		wantDigest, exists := managed[entry.Name()]
+	err = fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if name == "." {
+			return nil
+		}
+		if entry.IsDir() && allowedDirs[name] {
+			return nil
+		}
+		wantDigest, exists := managed[name]
 		if !exists {
-			return fmt.Errorf("refusing to replace operation output directory containing unmanaged file %q", entry.Name())
+			return fmt.Errorf("refusing to replace operation output directory containing unmanaged file %q", name)
 		}
-		if entry.Name() == operationOutputManifestName {
-			continue
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("managed operation output file %q is not a regular file", name)
 		}
-		path := filepath.Join(directory, entry.Name())
-		info, err := os.Lstat(path)
+		delete(managed, name)
+		if name == operationOutputManifestName {
+			return nil
+		}
+		content, err := root.ReadFile(filepath.FromSlash(name))
 		if err != nil {
-			return fmt.Errorf("inspect managed operation output file %q: %w", entry.Name(), err)
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("managed operation output file %q is not a regular file", entry.Name())
-		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("read managed operation output file %q: %w", entry.Name(), err)
+			return fmt.Errorf("read managed operation output file %q: %w", name, err)
 		}
 		digest := sha256.Sum256(content)
 		if hex.EncodeToString(digest[:]) != wantDigest {
-			return fmt.Errorf("refusing to replace modified operation output file %q", entry.Name())
+			return fmt.Errorf("refusing to replace modified operation output file %q", name)
 		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-
+	if len(managed) != 0 {
+		return errors.New("refusing to replace incomplete managed operation output directory")
+	}
 	return nil
 }
 

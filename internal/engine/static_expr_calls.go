@@ -693,7 +693,13 @@ func inferStaticAdapterBuiltin(item builtin, arguments []Expr, argumentTypes []R
 	stringArguments := len(arguments)
 	switch item.name {
 	case fnHelmRender:
-		stringArguments = 1
+		stringArguments = 0
+		if known[0] {
+			src := argumentTypes[0]
+			if src.Name != typeMap && src.Name != typeString && src.Name != typeAny && src.Fields == nil && !src.OpenRecord {
+				return ResolvedType{}, false, errors.New("helm.render expects a source String or repository Map")
+			}
+		}
 	case fnKustomizeBuild:
 		stringArguments = 3
 	case fnManifestLoadOne:
@@ -731,6 +737,9 @@ func inferStaticAdapterBuiltin(item builtin, arguments []Expr, argumentTypes []R
 	}
 	anyType := ResolvedType{Name: typeAny}
 
+	if item.name == fnHelmRelease {
+		return ResolvedType{Fields: []TypeField{{Name: "source", Type: anyType}, {Name: "options", Type: ResolvedType{Name: typeMap, Element: &anyType}}}}, true, nil
+	}
 	if item.name == fnManifestLoadOne {
 		return anyType, true, nil
 	}

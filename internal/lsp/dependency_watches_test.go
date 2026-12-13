@@ -50,7 +50,7 @@ func TestWatchInputsAfterEvaluationFailure(t *testing.T) {
 	check(false, source, dependency, lock)
 	write(lock, "{")
 	check(true, source, lock)
-	write(lock, `{"version":4}`)
+	write(lock, `{"version":5}`)
 	check(false, source, dependency, lock)
 	if err := os.Remove(dependency); err != nil {
 		t.Fatal(err)

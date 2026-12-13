@@ -22,6 +22,8 @@ import (
 )
 
 type projectConfig struct {
+	Project    projectSettings          `toml:"project"`
+	Validation projectValidation        `toml:"validation"`
 	CRDSchemas []projectCRDSchemaSource `toml:"crd_schemas"`
 }
 
@@ -66,12 +68,12 @@ func loadCRDSchemaCatalogForRuntimeBundle(ctx context.Context, dependencies *dep
 	return loadCRDSchemaCatalogSources(ctx, dependencies, sources)
 }
 
-func configuredCRDSchemaSources(files *projectFilesystem) ([]groupedCRDSchemaSource, error) {
+func readProjectConfig(files *projectFilesystem) (*projectConfig, error) {
 	configPath := filepath.Join(files.root, projectConfigFileName)
 	configData, err := files.readLimitedFile(configPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+			return &projectConfig{}, nil
 		}
 
 		return nil, fmt.Errorf("read project configuration: %w", err)
@@ -85,6 +87,21 @@ func configuredCRDSchemaSources(files *projectFilesystem) ([]groupedCRDSchemaSou
 		return nil, fmt.Errorf("decode %s: unsupported setting %q", projectConfigFileName, undecoded[0].String())
 	}
 
+	if err := config.validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", projectConfigFileName, err)
+	}
+	return &config, nil
+}
+
+func configuredCRDSchemaSources(files *projectFilesystem) ([]groupedCRDSchemaSource, error) {
+	config, err := readProjectConfig(files)
+	if err != nil {
+		return nil, err
+	}
+	return config.schemaSources()
+}
+
+func (config *projectConfig) schemaSources() ([]groupedCRDSchemaSource, error) {
 	sources := make([]indexedCRDSchemaSource, len(config.CRDSchemas))
 	for index, source := range config.CRDSchemas {
 		sources[index] = indexedCRDSchemaSource{index: index + 1, source: source}

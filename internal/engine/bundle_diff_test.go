@@ -79,7 +79,7 @@ func TestDiffCatalogAndInlineTopology(t *testing.T) {
 			source += "emit manifest.load(\"widget.yaml\")\n"
 		} else {
 			files["mcl.toml"] = &fstest.MapFile{Data: fmt.Appendf(nil, "[[crd_schemas]]\nsource = %q\n", url)}
-			files["mcl.lock"] = &fstest.MapFile{Data: fmt.Appendf(nil, `{"version":4,"schemas":{%q:%q}}`, url, digest)}
+			files["mcl.lock"] = &fstest.MapFile{Data: fmt.Appendf(nil, `{"version":5,"schemas":{%q:%q}}`, url, digest)}
 			files[".mcl/cache/sha256/"+digest] = &fstest.MapFile{Data: []byte(crd)}
 		}
 		first, second := fmt.Sprintf("{name: \"api\", port: %d}", port), `{name: "web", port: 81}`

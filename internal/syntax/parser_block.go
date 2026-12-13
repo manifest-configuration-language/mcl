@@ -13,7 +13,9 @@ func (p *Parser) blockWithExpression(indent int) (parsedValue, error) {
 		return parsedValue{}, err
 	}
 	var parsed parsedValue
-	if _, isListItem := p.sourceListItemSourceSpan(firstToken); isListItem {
+	if p.startsUpdate(firstToken) {
+		parsed, err = p.listUpdates(indent)
+	} else if _, isListItem := p.sourceListItemSourceSpan(firstToken); isListItem {
 		parsed, err = p.listWithExpression(indent)
 	} else {
 		parsed, err = p.mappingWithExpression(indent)
@@ -302,7 +304,7 @@ func (p *Parser) isMapLine(span SourceSpan) bool {
 	if _, _, ok := expressionSourceHeader(view, "node"); ok {
 		return false
 	}
-	if view.startsWithKeyword("if") || view.startsWithKeyword("for") || view.startsWithKeyword("match") {
+	if view.startsWithKeyword("resource") || view.startsWithKeyword("if") || view.startsWithKeyword("for") || view.startsWithKeyword("match") {
 		return false
 	}
 	return !expressionSourceHasHeaderSuffix(view, "with") && !expressionSourceHasHeaderSuffix(view, "without")
@@ -312,6 +314,9 @@ func (p *Parser) isMapLine(span SourceSpan) bool {
 func (p *Parser) valueAtIndent(current sourceToken) (parsedValue, error) {
 	if _, list := p.sourceListItemSourceSpan(current); list {
 		return p.listWithExpression(current.indent)
+	}
+	if p.startsUpdate(current) {
+		return p.listUpdates(current.indent)
 	}
 	if p.isMapLine(current.span) {
 		return p.mappingWithExpression(current.indent)
@@ -339,6 +344,12 @@ func (p *Parser) parseValue(source continuedSource, parentIndent, line int, bloc
 	p.continued = &source
 	defer func() { p.continued = previous }()
 	view := source.expressionSource(p.source, p.literals)
+	if view.startsWithKeyword("resource") {
+		tokens := p.sourceTokenLexemesInSpan(source.sourceRange)
+		if len(tokens) > 1 && tokens[1].lexeme.kind == sourceLexemeLiteral {
+			return p.resource(source.sourceRange, parentIndent, line)
+		}
+	}
 	if !block && (view.startsWithKeyword("if") || view.startsWithKeyword("for") || view.startsWithKeyword("match")) {
 		return parsedValue{}, syntaxDiagnostic(errors.New("put if, for or match on a new indented line"), source.sourceRange)
 	}

@@ -91,6 +91,14 @@
         {
           "name": "keyword.operator.mcl",
           "match": "\\b(?:and|in|not|or)\\b"
+        },
+        {
+          "name": "keyword.control.mcl",
+          "match": "\\b(?:include|resource)\\b(?=\\s+\")"
+        },
+        {
+          "name": "keyword.control.mcl",
+          "match": "\\b(?:update)\\b(?=\\s+[a-zA-Z_]\\w*\\s+where\\b)"
         }
       ]
     },

@@ -48,11 +48,11 @@ func TestEvaluateProjectSourceUsesRootRelativeFilesystem(t *testing.T) {
 func TestEvaluateProjectSourceReadsDependencyLockFromFilesystem(t *testing.T) {
 	t.Parallel()
 	files := fstest.MapFS{
-		testLockFilename: &fstest.MapFile{Data: []byte(`{"version":5}`)},
+		testLockFilename: &fstest.MapFile{Data: []byte(`{"version":6}`)},
 	}
 
 	_, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: filepath.Join(string(filepath.Separator), "virtual-project"), Entrypoint: projectFileEntrypoint, FS: files, Source: new("")}})
-	if err == nil || !strings.Contains(err.Error(), "unsupported dependency lock version 5") {
+	if err == nil || !strings.Contains(err.Error(), "unsupported dependency lock version 6") {
 		t.Fatalf("evaluate with virtual lock: got %v, want unsupported lock version", err)
 	}
 }
@@ -277,7 +277,7 @@ func lockedHTTPSCRDFiles(t *testing.T, crd []byte) fstest.MapFS {
 	digest := content.SHA256(crd)
 	identity := dependencyToolchainIdentity()
 	lockData, err := json.Marshal(map[string]any{
-		testLockVersionField: 3,
+		testLockVersionField: 5,
 		"toolchain": map[string]string{
 			"mcl": identity.MCL, testLockRevisionField: identity.Revision, "modified": identity.Modified,
 			"go": identity.Go, "helm": identity.Helm, "kustomizeAPI": identity.KustomizeAPI, "kustomizeKYAML": identity.KustomizeKYAML,
@@ -482,11 +482,11 @@ func TestEvaluateProjectFileReadsDependencyLockFromFilesystem(t *testing.T) {
 	t.Parallel()
 	files := fstest.MapFS{
 		projectFileEntrypoint: &fstest.MapFile{Data: []byte("emit \"ok\"\n")},
-		testLockFilename:      &fstest.MapFile{Data: []byte(`{"version":5}`)},
+		testLockFilename:      &fstest.MapFile{Data: []byte(`{"version":6}`)},
 	}
 
 	_, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: filepath.Join(string(filepath.Separator), "virtual-project"), Entrypoint: projectFileEntrypoint, FS: files}})
-	if err == nil || !strings.Contains(err.Error(), "unsupported dependency lock version 5") {
+	if err == nil || !strings.Contains(err.Error(), "unsupported dependency lock version 6") {
 		t.Fatalf("evaluate project file with virtual lock: got %v, want unsupported lock version", err)
 	}
 }

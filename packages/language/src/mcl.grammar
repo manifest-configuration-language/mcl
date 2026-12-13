@@ -1,9 +1,10 @@
 @top MCL { (Statement lineEnd | BlockStatement | FunctionDeclaration)* }
 
 Statement { ImportDeclaration | TypeDeclaration | ParamDeclaration | LetDeclaration | ValidateStatement }
-BlockStatement { TypeRecordDeclaration | LetBlockDeclaration | LetNodeDeclaration | LetOverlayDeclaration | LetRemovalDeclaration | RuleDeclaration | EmitStatement }
+BlockStatement { IncludeDeclaration | TypeRecordDeclaration | LetBlockDeclaration | LetNodeDeclaration | LetResourceDeclaration | LetOverlayDeclaration | LetRemovalDeclaration | RuleDeclaration | EmitStatement }
 
 ImportDeclaration { kw<"import"> kw<"text">? QuotedString kw<"as"> Identifier }
+IncludeDeclaration { kw<"include"> QuotedString (kw<"as"> Identifier)? (lineEnd | kw<"with"> ":" lineEnd RecordBlock) }
 Export { kw<"export"> }
 TypeDeclaration { Export? kw<"type"> Identifier TypeParameterList? "=" TypeExpression (kw<"using"> RuleReference)? }
 ParamDeclaration { kw<"param"> Identifier ":" TypeExpression ("=" Expression)? }
@@ -11,6 +12,7 @@ TypeRecordDeclaration { Export? kw<"type"> Identifier TypeParameterList? "=" lin
 LetDeclaration { Export? kw<"let"> Identifier TypeAnnotation? "=" Expression }
 LetBlockDeclaration { Export? kw<"let"> Identifier TypeAnnotation? "=" lineEnd Block }
 LetNodeDeclaration { Export? kw<"let"> Identifier TypeAnnotation? "=" NodeExpression }
+LetResourceDeclaration { Export? kw<"let"> Identifier TypeAnnotation? "=" ResourceExpression }
 LetOverlayDeclaration { Export? kw<"let"> Identifier TypeAnnotation? "=" OverlayExpression }
 LetRemovalDeclaration { Export? kw<"let"> Identifier TypeAnnotation? "=" RemovalExpression }
 TypeAnnotation { ":" TypeExpression }
@@ -32,12 +34,12 @@ DescendantsQuery { kw<"descendants"> (kw<"by"> (kw<"type"> | kw<"schema">) TypeE
 Block { indent Body (dedent | eof) }
 Body { MapEntry+ | SequenceItem+ | IfExpression | ForExpression | MatchExpression | SimpleValue }
 Value { SimpleValue | lineEnd Block }
-SimpleValue { NodeExpression | OverlayExpression | RemovalExpression | Expression lineEnd }
+SimpleValue { ResourceExpression | NodeExpression | OverlayExpression | RemovalExpression | Expression lineEnd }
 MapEntry { MapEntryKey ":" Value }
 MapEntryKey { DynamicMapKey | MapKey }
 DynamicMapKey { "[" Expression ~computed "]" }
 MapKey { fieldName | QuotedString }
-SequenceItem { ListMarker (Spread? Expression lineEnd | MapEntry (indent MapEntry+ (dedent | eof))? | lineEnd Block | NodeExpression | OverlayExpression | RemovalExpression) }
+SequenceItem { ListMarker (Spread? Expression lineEnd | MapEntry (indent MapEntry+ (dedent | eof))? | lineEnd Block | ResourceExpression | NodeExpression | OverlayExpression | RemovalExpression) }
 TypeRecordBlock { indent TypeField+ (dedent | eof) }
 TypeField { fieldName "?"? ":" (TypeExpression lineEnd | lineEnd TypeRecordBlock) }
 
@@ -59,9 +61,11 @@ UnaryExpression { kw<"not"> UnaryExpression | NegativeSign Number | PostfixExpre
 PostfixExpression { PrimaryExpression Postfix* }
 DeferredReference { RefName "(" (Expression ("," Expression)? ","? | lineEnd indent Expression "," (lineEnd? Expression ",")? lineEnd dedent) ")" }
 OverlayExpression { Expression kw<"with"> ":" lineEnd PatchBlock }
-PatchBlock[@name=Block] { indent PatchEntry+ (dedent | eof) }
+PatchBlock[@name=Block] { indent (PatchEntry+ | ListUpdate+) (dedent | eof) }
+ListUpdate { kw<"update"> Identifier kw<"where"> Expression ":" lineEnd UpdateBlock }
+UpdateBlock[@name=Block] { indent PatchEntry+ (dedent | eof) }
 PatchEntry { MapEntryKey ":" (Replacement lineEnd | SimpleValue | lineEnd indent PatchBody (dedent | eof)) }
-PatchBody { PatchEntry+ | SequenceItem+ | IfExpression | ForExpression | MatchExpression | SimpleValue }
+PatchBody { ListUpdate+ | PatchEntry+ | SequenceItem+ | IfExpression | ForExpression | MatchExpression | SimpleValue }
 Replacement { ReplaceName "(" (Expression ","? | lineEnd indent Expression "," lineEnd dedent) ")" }
 ReplaceName { @specialize<Identifier, "replace"> }
 fieldName { Identifier | ReplaceName }
@@ -83,6 +87,8 @@ PrimaryExpression {
   InlineMap
 }
 NodeExpression { kw<"node"> ":" lineEnd Block }
+ResourceExpression { kw<"resource"> QuotedString ":" lineEnd RecordBlock }
+RecordBlock[@name=Block] { indent MapEntry+ (dedent | eof) }
 IfExpression { kw<"if"> Expression ":" lineEnd Block kw<"else"> ":" lineEnd Block }
 ForExpression { kw<"for"> Identifier kw<"in"> Expression ":" lineEnd Block }
 MatchExpression { kw<"match"> RuleReference ":" lineEnd indent MatchCase+ (dedent | eof) }

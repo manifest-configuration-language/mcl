@@ -67,6 +67,7 @@ type HTTPCredentials struct {
 type HTTPCredentialProvider func(context.Context, string) (HTTPCredentials, error)
 
 type moduleLoader struct {
+	included map[string]bool
 	//nolint:containedctx // Contextはモジュール評価とAdapter呼び出しの間で共有します。
 	ctx                         context.Context
 	root                        string
@@ -123,6 +124,10 @@ func discoverProjectRoot(directory string) (string, error) {
 }
 
 func (loader *moduleLoader) evaluateRuntime(path string, entry bool) ([]RuntimeEntry, *RuntimeBundle, *EvaluationState, error) {
+	return loader.evaluateModule(path, entry, nil)
+}
+
+func (loader *moduleLoader) evaluateModule(path string, entry bool, inputs map[string]RuntimeValue) ([]RuntimeEntry, *RuntimeBundle, *EvaluationState, error) {
 	if loader.ctx == nil {
 		loader.ctx = context.Background()
 	}
@@ -193,13 +198,16 @@ func (loader *moduleLoader) evaluateRuntime(path string, entry bool) ([]RuntimeE
 		Environment:       make(map[string]RuntimeValue), StaticTypes: make(map[string]TypeAnalysis), Types: types,
 		Stack: make(map[string]bool), SourcePath: path, Module: moduleContext,
 	}
-	if entry {
+	state.loader = loader
+	if inputs != nil {
+		state.includeParameters = inputs
+	} else if entry {
 		state.Parameters = maps.Clone(loader.parameters)
 		state.ParameterSources = loader.parameterSources
 	}
 	for _, node := range module.Nodes {
 		declaration, ok := node.(*ImportDeclaration)
-		if !ok {
+		if !ok || declaration.Include {
 			continue
 		}
 		if _, exists := state.Environment[declaration.Name]; exists {
@@ -242,6 +250,7 @@ func (loader *moduleLoader) evaluateRuntime(path string, entry bool) ([]RuntimeE
 			if dependencyBundle != nil && len(dependencyBundle.Artifacts) != 0 {
 				return nil, nil, nil, fmt.Errorf("imported module %q emitted values", dependency)
 			}
+			state.StaticTypes[declaration.Name] = loader.projectSession.runtimeExports[dependency]
 			for name, typeExpr := range loader.projectSession.runtimeTypes[dependency] {
 				state.Types[declaration.Name+"."+name] = typeExpr
 			}
@@ -253,8 +262,10 @@ func (loader *moduleLoader) evaluateRuntime(path string, entry bool) ([]RuntimeE
 			imported = RuntimeValue{Value: runtimeValueData{Kind: Map}, Map: entries}
 		}
 		state.Environment[declaration.Name] = imported
-		if inferred, known := inferRuntimeValueStaticType(imported); known {
-			state.StaticTypes[declaration.Name] = inferred
+		if _, typed := state.StaticTypes[declaration.Name]; !typed {
+			if inferred, known := inferRuntimeValueStaticType(imported); known {
+				state.StaticTypes[declaration.Name] = inferred
+			}
 		}
 	}
 	if err := validateTypeDefinitionsAST(module, state.Types); err != nil {
@@ -277,6 +288,7 @@ func (loader *moduleLoader) evaluateRuntime(path string, entry bool) ([]RuntimeE
 	if bundle == nil {
 		bundle = &RuntimeBundle{}
 	}
+	bundle.PendingChecks = append(bundle.PendingChecks, state.includeChecks...)
 	if !entry {
 		loader.projectSession.runtimeCache[path] = slices.Clone(exports)
 		exportedTypes := make(map[string]ResolvedType)
@@ -293,6 +305,7 @@ func (loader *moduleLoader) evaluateRuntime(path string, entry bool) ([]RuntimeE
 			}
 		}
 		loader.projectSession.runtimeTypes[path] = exportedTypes
+		loader.projectSession.runtimeExports[path] = moduleExportAnalysis(exports, state)
 	}
 
 	return exports, bundle, state, nil

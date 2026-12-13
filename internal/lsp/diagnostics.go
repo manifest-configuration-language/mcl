@@ -408,22 +408,29 @@ func evaluateDocument(ctx context.Context, uri, source string, module syntax.Mod
 		if !ok || path == "" {
 			return nil, fmt.Errorf("non-local file URI %q is not supported", uri)
 		}
-		result, err := mcl.Evaluate(ctx, mcl.EvaluationRequest{
-			Input: mcl.FileInput{
-				Path:     path,
-				Source:   new(source),
-				Overlays: overlays,
-			},
-		})
-		dependencies := make([]string, 0, len(result.ReadFiles)+len(result.WatchCandidates)+1)
-		if result.ProjectRoot != "" {
-			dependencies = append(dependencies, filepath.Join(result.ProjectRoot, "mcl.lock"))
+		input := mcl.FileInput{Path: path, Source: new(source), Overlays: overlays}
+		targets, err := engine.DocumentTargets(input)
+		if err != nil {
+			return nil, err
 		}
-		for _, relative := range slices.Concat(result.ReadFiles, result.WatchCandidates) {
-			dependencies = append(dependencies, filepath.Join(result.ProjectRoot, filepath.FromSlash(relative)))
+		var dependencies []string
+		for _, target := range targets {
+			result, err := mcl.Evaluate(ctx, mcl.EvaluationRequest{Input: input, Parameters: target.Parameters})
+			if result.ProjectRoot != "" {
+				dependencies = append(dependencies, filepath.Join(result.ProjectRoot, "mcl.lock"))
+			}
+			for _, relative := range slices.Concat(result.ReadFiles, result.WatchCandidates) {
+				dependencies = append(dependencies, filepath.Join(result.ProjectRoot, filepath.FromSlash(relative)))
+			}
+			if err != nil {
+				if target.Variant != "" {
+					err = fmt.Errorf("variant %q: %w", target.Variant, err)
+				}
+				return dependencies, err
+			}
 		}
-
-		return dependencies, err
+		slices.Sort(dependencies)
+		return slices.Compact(dependencies), nil
 	}
 	//nolint:contextcheck // AST評価APIはContextを受け取らず、解析処理は同期的に完了します。
 	_, err := engine.EvaluateAST(module)

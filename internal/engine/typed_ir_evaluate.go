@@ -254,6 +254,11 @@ func (unit *typedUnit) evaluate(id ExprID, context typedEvaluationContext) (Runt
 				value.List = append(value.List, resolved)
 			}
 		}
+	case typedExpressionUpdates:
+		context.frame = context.captureRuntimeFrame()
+		context.runtimeEnv = nil
+		value.Value.Kind = List
+		value.updates = &runtimeUpdates{unit: unit, node: node, scope: context}
 	case typedExpressionMap:
 		value.Value.Kind = Map
 		value.Map = make([]RuntimeEntry, 0, len(node.entries))
@@ -449,7 +454,7 @@ func (unit *typedUnit) evaluate(id ExprID, context typedEvaluationContext) (Runt
 		}
 
 		return RuntimeValue{
-			Value: runtimeValueData{Kind: Node, Span: node.span, SourcePath: context.sourcePath, OmitSourceSnippet: body.Metadata().OmitSourceSnippet, NodeID: newNodeIdentity(context.sourcePath, node.span)},
+			Value: runtimeValueData{Kind: Node, Resource: node.text, Span: node.span, SourcePath: context.sourcePath, OmitSourceSnippet: body.Metadata().OmitSourceSnippet, NodeID: newNodeIdentity(context.sourcePath, node.span)},
 			Base:  &body,
 		}, nil
 	case typedExpressionFor:

@@ -33,6 +33,11 @@ func validateParameterDeclarations(module ModuleAST, state *EvaluationState, ent
 	if !entry {
 		return nil
 	}
+	for _, name := range slices.Sorted(maps.Keys(state.includeParameters)) {
+		if _, exists := declared[name]; !exists {
+			return fmt.Errorf("unknown parameter %q", name)
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(state.Parameters)) {
 		if _, exists := declared[name]; !exists {
 			return fmt.Errorf("unknown parameter %q", name)
@@ -55,7 +60,11 @@ func evaluateParameterDeclaration(declaration *LetDeclaration, state *Evaluation
 	}
 	var value RuntimeValue
 	parameterSource, hasParameterSource := state.ParameterSources[declaration.Name]
-	if raw, provided := state.Parameters[declaration.Name]; provided {
+	suppliedValue, included := state.includeParameters[declaration.Name]
+	if included {
+		value = suppliedValue
+		value.Value = value.Value.cloneMetadata()
+	} else if raw, provided := state.Parameters[declaration.Name]; provided {
 		value, err = runtimeValueFromJSON(raw, declaration.Name, parameterSource, hasParameterSource)
 		if err != nil {
 			return sourceDiagnostic(declaration.SourcePath, declaration.NameSpan, fmt.Errorf("parameter %q: %w", declaration.Name, err))
@@ -79,7 +88,7 @@ func evaluateParameterDeclaration(declaration *LetDeclaration, state *Evaluation
 	} else {
 		return sourceDiagnostic(declaration.SourcePath, declaration.NameSpan, fmt.Errorf("parameter %q is required", declaration.Name))
 	}
-	if _, supplied := state.Parameters[declaration.Name]; !supplied {
+	if _, supplied := state.Parameters[declaration.Name]; !supplied && !included {
 		value.Value.SourcePath = declaration.SourcePath
 		value.Value.Span = declaration.NameSpan
 	}
@@ -87,7 +96,9 @@ func evaluateParameterDeclaration(declaration *LetDeclaration, state *Evaluation
 	if state.Module != nil {
 		analysis = state.Module.Analysis
 	}
-	if err := checkRuntimeType(value, expected, state.Types, make(map[string]bool), analysis); err != nil {
+	if included && runtimeValueHasDeferred(value) {
+		state.includeChecks = append(state.includeChecks, RuntimeTypeCheck{Value: value, Annotation: expected, Types: maps.Clone(state.Types), Message: fmt.Sprintf("parameter %q does not match its declared type", declaration.Name)})
+	} else if err := checkRuntimeType(value, expected, state.Types, make(map[string]bool), analysis); err != nil {
 		return parameterTypeDiagnostic(declaration, expected, value, parameterSource, hasParameterSource, err)
 	}
 	value.constraintContext = analysis

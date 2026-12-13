@@ -459,6 +459,8 @@ func inferStaticExprCallFacts(call *CallExpr, bindings map[string]TypeAnalysis, 
 	}
 	facts := TypeAnalysisFacts{}
 	switch functionName {
+	case fnHelmRelease:
+		facts.BundleKnown = true
 	case fnClone:
 		if len(argumentAnalyses) > 0 && argumentKnown[0] {
 			facts = cloneTypeAnalysisFacts(argumentAnalyses[0].Facts)
@@ -593,6 +595,9 @@ func inferStaticExprTypeImpl(expression Expr, bindings map[string]TypeAnalysis, 
 	case *EmptyMapExpr:
 		return ResolvedType{Fields: []TypeField{}}, true, nil
 	case *MapExpr:
+		if len(node.Updates) > 0 {
+			return inferUpdates(node, bindings, types)
+		}
 		fields := make([]TypeField, 0, len(node.Entries))
 		hasDynamicKey := false
 		unknownDynamicKey := false
@@ -757,7 +762,7 @@ func inferStaticExprTypeImpl(expression Expr, bindings map[string]TypeAnalysis, 
 		if err != nil {
 			return ResolvedType{}, baseKnown, err
 		}
-		patch, patchKnown, err := inferStaticExprAnalysis(node.Patch, bindings, types)
+		patch, patchKnown, err := inferStaticExprAnalysis(node.Patch, overlayBindings(baseType, node.Patch, bindings, types), types)
 		if err != nil {
 			return ResolvedType{}, patchKnown, err
 		}

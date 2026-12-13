@@ -57,8 +57,15 @@ type Chart struct {
 	ContentDigest string
 }
 
+// MatchesName verifies a resolved repository archive against the source name.
+func (c Chart) MatchesName(name string) bool {
+	chart, ok := c.source.(*v2.Chart)
+	return ok && chart.Metadata != nil && chart.Metadata.Name == name
+}
+
 // LoadRequestはlocalまたはlock済みremote Helm Chartの読み込み条件を表します。
 type LoadRequest struct {
+	exportFiles map[string][]byte
 	Source      string
 	Version     string
 	ProjectRoot string
@@ -219,7 +226,10 @@ func Load(request LoadRequest) (Chart, error) {
 		if err != nil {
 			return Chart{}, fmt.Errorf("load Helm chart: %w", err)
 		}
-		loaded.ContentDigest = digest
+		loaded.ContentDigest, err = loadLocalDependencies(loadedChart, digest, request)
+		if err != nil {
+			return Chart{}, fmt.Errorf("load local Helm Chart dependencies: %w", err)
+		}
 		loaded.LocalPath = filepath.Join(request.ProjectRoot, filepath.FromSlash(relativeChartPath))
 		loaded.Origin = "helm:" + relativeChartPath
 		loaded.source = loadedChart

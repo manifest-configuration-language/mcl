@@ -94,4 +94,25 @@ for (const operator of ["...", "?.", "?["]) {
 }
 assertToken(lines[15], "case", "keyword.control.mcl");
 
+const project = tokenize([
+  'include "./worker.mcl" as worker with:',
+  'let pod = resource "v1/Pod":',
+  '  update container where container.name == "app":',
+]);
+for (const [index, keyword] of ["include", "resource", "update"].entries()) {
+  assertToken(project[index], keyword, "keyword.control.mcl");
+}
+assertToken(project[1], "v1/Pod", "string.quoted.double.mcl");
+assertToken(project[2], "where", "keyword.control.mcl");
+
+const [binding, field, expression] = tokenize([
+  'let resource = resource "v1/ConfigMap":',
+  '  update: "manual"',
+  'emit include',
+]);
+assertToken(binding, "resource", "variable.other.mcl");
+assertToken(binding, "resource", "keyword.control.mcl");
+assertToken(field, "update", "variable.other.mcl");
+assertToken(expression, "include", "variable.other.mcl");
+
 registry.dispose();

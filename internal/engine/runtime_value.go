@@ -13,6 +13,7 @@ import (
 
 // RuntimeValueは解決済みの値と未評価の型付き式を分離して保持します。Valueにはruntime scalarと実行時metadataを格納し、Map/Listの子要素と未評価式はこの構造体に保持します。
 type RuntimeValue struct {
+	updates           *runtimeUpdates
 	constraintContext *TypeAnalysisContext
 	pendingBoundary   bool
 	shortCircuited    bool
@@ -28,6 +29,7 @@ type RuntimeValue struct {
 }
 
 type runtimeValueData struct {
+	Resource          string
 	Kind              Kind
 	Span              SourceSpan
 	Bool              bool
@@ -177,6 +179,9 @@ func removeRuntimePath(value RuntimeValue, parts []removalKey) (RuntimeValue, er
 		return RuntimeValue{}, errors.New("empty removal path")
 	}
 	if value.Kind() == Node && value.Base != nil {
+		if value.Value.Resource != "" && (parts[0].name == "apiVersion" || parts[0].name == "kind") {
+			return RuntimeValue{}, errors.New("cannot remove a resource apiVersion or kind")
+		}
 		base, err := removeRuntimePath(*value.Base, parts)
 		if err != nil {
 			return RuntimeValue{}, err
@@ -793,6 +798,9 @@ type EvaluationSession struct {
 
 // EvaluationStateはモジュールの環境と一回の実行で共有するEvaluationSessionを結び付けます。
 type EvaluationState struct {
+	loader            *moduleLoader
+	includeParameters map[string]RuntimeValue
+	includeChecks     []RuntimeTypeCheck
 	*EvaluationSession
 	Environment      map[string]RuntimeValue
 	RuntimeFrame     *runtimeFrame

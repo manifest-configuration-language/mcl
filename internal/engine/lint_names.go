@@ -52,6 +52,8 @@ func lintUndefinedNames(module ModuleAST) []Diagnostic {
 	}
 	for _, node := range module.Nodes {
 		switch declaration := node.(type) {
+		case *ImportDeclaration:
+			checkExpression(declaration.Inputs, nil, declaration.Line)
 		case *LetDeclaration:
 			checkExpression(declaration.Expression, nil, declaration.Line)
 			if declaration.Annotation != nil {
@@ -120,6 +122,17 @@ func walkLintReferences(expression Expr, locals map[string]bool, visit func(stri
 		return
 	}
 	switch node := expression.(type) {
+	case *MapExpr:
+		for _, clause := range node.Updates {
+			nested := cloneLocals(locals)
+			nested[clause.Variable] = true
+			walkLintReferences(clause.Predicate, nested, visit)
+			walkLintReferences(clause.Body, nested, visit)
+		}
+		for _, entry := range node.Entries {
+			walkLintReferences(entry.KeyExpr, locals, visit)
+			walkLintReferences(entry.Value, locals, visit)
+		}
 	case *ReferenceExpr:
 		if !locals[referenceRoot(node.Name)] {
 			visit(node.Name, node.ExprSpan())

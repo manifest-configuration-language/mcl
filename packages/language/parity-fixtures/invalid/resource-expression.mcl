@@ -1,0 +1,3 @@
+emit resource apiVersion:
+  metadata:
+    name: "api"
