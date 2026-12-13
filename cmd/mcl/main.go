@@ -361,73 +361,71 @@ func newFormatCommand() *cobra.Command {
 	return command
 }
 
+const dependencyInputsHelp = "Directories recursively select main.mcl files. All inputs must share one project root."
+
 func newUpdateCommand() *cobra.Command {
 	command := &cobra.Command{
-		Use:   "update [file]",
+		Use:   "update [file|directory]...",
 		Short: "Update external dependencies and lock data",
-		Args:  maximumArgs(1, "update accepts at most one input file"),
+		Long:  "Replace mcl.lock with the union of dependencies across all inputs. " + dependencyInputsHelp,
 		RunE: func(command *cobra.Command, args []string) error {
-			path := "main.mcl"
-			if len(args) == 1 {
-				path = args[0]
+			if len(args) == 0 {
+				args = []string{"main.mcl"}
 			}
-			operationFlags, _ := command.Flags().GetStringArray("operation")
-			operations := make([]mcl.Operation, 0, len(operationFlags))
-			for _, operation := range operationFlags {
-				operations = append(operations, mcl.Operation(operation))
-			}
-			parameters, sources, allowNondeterministicOutput, err := commandEvaluationInputs(command)
+			request, err := commandDependencyRequest(command, args)
 			if err != nil {
 				return err
 			}
-
-			return mcl.UpdateLock(command.Context(), mcl.UpdateLockRequest{
-				Input:      mcl.FileInput{Path: path},
-				Operations: operations,
-				Parameters: parameters,
-				Options:    commandEvaluationOptions(command, allowNondeterministicOutput, sources),
-			})
+			return mcl.UpdateLock(command.Context(), request)
 		},
 	}
 	command.Flags().StringArray("operation", nil, "lifecycle operation to update locks for; may be repeated (defaults to all operations)")
 	addEvaluationInputFlags(command)
 	addKubernetesVersionFlag(command)
-
 	return command
 }
 
 func newFetchCommand() *cobra.Command {
 	command := &cobra.Command{
-		Use:   "fetch <file>",
+		Use:   "fetch <file|directory>...",
 		Short: "Fetch dependencies recorded in mcl.lock",
-		Args:  exactArgs(1, "fetch requires one input file"),
+		Long:  "Fetch only dependencies recorded in mcl.lock. " + dependencyInputsHelp,
+		Args:  minimumArgs(1, "fetch requires at least one file or directory"),
 		RunE: func(command *cobra.Command, args []string) error {
 			locked, _ := command.Flags().GetBool("locked")
 			if !locked {
 				return errors.New("fetch requires --locked")
 			}
-			operation, _ := command.Flags().GetString("operation")
-			parameters, sources, allowNondeterministicOutput, err := commandEvaluationInputs(command)
+			request, err := commandDependencyRequest(command, args)
 			if err != nil {
 				return err
 			}
-			_, err = mcl.Evaluate(command.Context(), mcl.EvaluationRequest{
-				Input:          mcl.FileInput{Path: args[0]},
-				Operation:      mcl.Operation(operation),
-				Parameters:     parameters,
-				Options:        commandEvaluationOptions(command, allowNondeterministicOutput, sources),
-				DependencyMode: mcl.DependencyModeLockedFetch,
-			})
-
-			return err
+			return mcl.FetchLocked(command.Context(), request)
 		},
 	}
 	command.Flags().Bool("locked", false, "fetch only dependencies already recorded in mcl.lock")
-	command.Flags().String("operation", "", "lifecycle operation to evaluate while fetching")
+	command.Flags().StringArray("operation", nil, "lifecycle operation to evaluate while fetching; may be repeated")
 	addEvaluationInputFlags(command)
 	addKubernetesVersionFlag(command)
-
 	return command
+}
+
+func commandDependencyRequest(command *cobra.Command, paths []string) (mcl.DependencyRequest, error) {
+	operationFlags, _ := command.Flags().GetStringArray("operation")
+	operations := make([]mcl.Operation, 0, len(operationFlags))
+	for _, operation := range operationFlags {
+		operations = append(operations, mcl.Operation(operation))
+	}
+	parameters, sources, allowNondeterministicOutput, err := commandEvaluationInputs(command)
+	if err != nil {
+		return mcl.DependencyRequest{}, err
+	}
+	return mcl.DependencyRequest{
+		Paths:      paths,
+		Operations: operations,
+		Parameters: parameters,
+		Options:    commandEvaluationOptions(command, allowNondeterministicOutput, sources),
+	}, nil
 }
 
 func newLSPCommand() *cobra.Command {
@@ -474,16 +472,6 @@ func exactArgs(count int, message string) cobra.PositionalArgs {
 func minimumArgs(count int, message string) cobra.PositionalArgs {
 	return func(_ *cobra.Command, args []string) error {
 		if len(args) < count {
-			return errors.New(message)
-		}
-
-		return nil
-	}
-}
-
-func maximumArgs(count int, message string) cobra.PositionalArgs {
-	return func(_ *cobra.Command, args []string) error {
-		if len(args) > count {
 			return errors.New(message)
 		}
 

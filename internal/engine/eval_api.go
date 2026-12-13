@@ -84,13 +84,19 @@ type EvaluationResult struct {
 	WatchCandidates []string
 }
 
-// UpdateLockRequest configures a dependency lock update across one or more target operations.
-type UpdateLockRequest struct {
+// DependencyRequest selects either a single Input or OS Paths in one project.
+// Directories recursively include regular main.mcl files. All entrypoints share
+// the same parameters and options but have independent evaluation budgets.
+type DependencyRequest struct {
+	Paths      []string
 	Input      EvaluationInput
 	Operations []Operation
 	Parameters map[string]jsontext.Value
 	Options    EvaluationOptions
 }
+
+// UpdateLockRequest is the original name of DependencyRequest.
+type UpdateLockRequest = DependencyRequest
 
 type preparedEvaluationTarget struct {
 	root         string
@@ -128,30 +134,71 @@ func Evaluate(ctx context.Context, request EvaluationRequest) (EvaluationResult,
 		return EvaluationResult{ProjectRoot: target.root, ReadFiles: target.files.readPaths(), WatchCandidates: target.files.projectFS.WatchCandidates()}, err
 	}
 
-	return evaluatePreparedTarget(ctx, target, request.Operation, request.Parameters, dependencies, false)
+	return evaluatePreparedTarget(ctx, target, request.Operation, request.Parameters, &dependencyEvaluation{lock: dependencies})
 }
 
-// UpdateLock evaluates the requested operations, fetches referenced remote dependencies, and writes mcl.lock.
+// UpdateLock resolves the union of all selected entrypoints and operations,
+// replacing mcl.lock only after every evaluation succeeds.
 func UpdateLock(ctx context.Context, request UpdateLockRequest) error {
+	return evaluateDependencies(ctx, request, true)
+}
+
+// FetchLocked populates the cache from mcl.lock without changing the lock.
+// With no operations specified, it evaluates the default operation.
+func FetchLocked(ctx context.Context, request DependencyRequest) error {
+	if len(request.Operations) == 0 {
+		request.Operations = []Operation{OperationDefault}
+	}
+	return evaluateDependencies(ctx, request, false)
+}
+
+type dependencyEvaluation struct {
+	lock   *dependency.Lock
+	update bool
+	// Only configured schemas may be shared. registerRuntimeBundleCRDSchemas
+	// clones this map before adding CRDs emitted by a particular entrypoint.
+	catalog map[customResourceDefinitionKey]crdVersionSchema
+}
+
+func evaluateDependencies(ctx context.Context, request DependencyRequest, update bool) error {
 	operations, err := normalizeUpdateLockOperations(request.Operations)
 	if err != nil {
 		return err
 	}
-	target, err := prepareEvaluationTarget(ctx, request.Input, request.Options, DependencyModeOffline, true)
+	mode := DependencyModeLockedFetch
+	if update {
+		mode = DependencyModeOffline
+	}
+	targets, err := dependencyTargets(ctx, request, mode, update)
 	if err != nil {
 		return err
 	}
-	dependencies, err := openEvaluationDependencies(ctx, target.root, target.files, target.writer, target.options, DependencyModeOffline, true)
+	first := targets[0]
+	lock, err := openEvaluationDependencies(ctx, first.root, first.files, first.writer, first.options, mode, update)
 	if err != nil {
 		return err
 	}
-	for _, operation := range operations {
-		if _, err := evaluatePreparedTarget(ctx, target, operation, request.Parameters, dependencies, true); err != nil {
-			return err
+	session := &dependencyEvaluation{lock: lock, update: update}
+	for _, target := range targets {
+		for _, operation := range operations {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if _, err := evaluatePreparedTarget(ctx, target, operation, request.Parameters, session); err != nil {
+				if len(targets) > 1 {
+					return fmt.Errorf("evaluate %q: %w", target.entry, err)
+				}
+				return err
+			}
 		}
 	}
-
-	return dependencies.Save()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if update {
+		return lock.Save()
+	}
+	return nil
 }
 
 func validateEvaluationOperation(operation Operation, allowDefault bool) error {
@@ -425,7 +472,7 @@ func openEvaluationDependencies(ctx context.Context, root string, files *project
 	return dependencies, nil
 }
 
-func evaluatePreparedTarget(ctx context.Context, target preparedEvaluationTarget, operation Operation, parameters map[string]jsontext.Value, dependencies *dependency.Lock, forUpdate bool) (EvaluationResult, error) {
+func evaluatePreparedTarget(ctx context.Context, target preparedEvaluationTarget, operation Operation, parameters map[string]jsontext.Value, session *dependencyEvaluation) (EvaluationResult, error) {
 	resultWithReads := func(err error) (EvaluationResult, error) {
 		return EvaluationResult{
 			ProjectRoot:     target.root,
@@ -451,7 +498,7 @@ func evaluatePreparedTarget(ctx context.Context, target preparedEvaluationTarget
 		files:                       target.files,
 		entry:                       target.entry,
 		entryText:                   entryText,
-		dependencies:                dependencies,
+		dependencies:                session.lock,
 		operation:                   string(operation),
 		allowNondeterministicOutput: target.options.AllowNondeterministicOutput,
 		kubernetesVersion:           target.options.KubernetesVersion,
@@ -465,11 +512,13 @@ func evaluatePreparedTarget(ctx context.Context, target preparedEvaluationTarget
 	if err != nil {
 		return resultWithReads(err)
 	}
-	crdSchemas, err := loadCRDSchemaCatalogForRuntimeBundle(ctx, dependencies, crdSchemaSources, runtimeBundle, target.options.KubernetesVersion, forUpdate)
-	if err != nil {
-		return resultWithReads(err)
+	if session.catalog == nil {
+		session.catalog, err = loadCRDSchemaCatalogForRuntimeBundle(ctx, session.lock, crdSchemaSources, runtimeBundle, target.options.KubernetesVersion, session.update)
+		if err != nil {
+			return resultWithReads(err)
+		}
 	}
-	crdSchemas, err = registerRuntimeBundleCRDSchemas(ctx, runtimeBundle, crdSchemas)
+	crdSchemas, err := registerRuntimeBundleCRDSchemas(ctx, runtimeBundle, session.catalog)
 	if err != nil {
 		return resultWithReads(err)
 	}

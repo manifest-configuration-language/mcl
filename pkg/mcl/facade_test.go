@@ -663,3 +663,87 @@ data:
 		t.Fatalf("Artifacts = %d, want 1", len(res.Bundle.Artifacts))
 	}
 }
+
+func TestDependencyEntrypointUnionIsAtomic(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " + strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), ".yaml") + "\n"))
+	}))
+	defer server.Close()
+	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	caPath := filepath.Join(root, "ca.pem")
+	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MCL_DANGEROUS_ALLOWED_PRIVATE_DESTINATIONS", host+"/32:"+port)
+	t.Setenv("MCL_EXTERNAL_CA_FILE", caPath)
+	if err := os.WriteFile(filepath.Join(root, "mcl.toml"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entry := func(name string) string {
+		t.Helper()
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "main.mcl")
+		source := "import \"std:manifest\" as manifest\nemit manifest.loadOne(\"" + server.URL + "/" + name + ".yaml\")\n"
+		if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	a, b := entry("first"), entry("second")
+	readLock := func() string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, "mcl.lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	request := mcl.DependencyRequest{Paths: []string{root}, Operations: []mcl.Operation{mcl.OperationCreate}}
+	if err := mcl.UpdateLock(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	union := readLock()
+	for _, name := range []string{"first", "second"} {
+		if !strings.Contains(union, server.URL+"/"+name+".yaml") {
+			t.Fatalf("missing %s: %s", name, union)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(root, ".mcl")); err != nil {
+		t.Fatal(err)
+	}
+	request.Paths = []string{b, a, a}
+	if err := mcl.FetchLocked(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{a, b} {
+		if _, err := mcl.Evaluate(t.Context(), mcl.EvaluationRequest{Input: mcl.FileInput{Path: path}}); err != nil {
+			t.Fatalf("not cached: %v", err)
+		}
+	}
+	if readLock() != union {
+		t.Fatal("fetch changed lock")
+	}
+	if err := os.WriteFile(b, []byte("emit missing\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := mcl.UpdateLock(t.Context(), request); err == nil {
+		t.Fatal("invalid second entrypoint accepted")
+	}
+	if readLock() != union {
+		t.Fatal("failed update left partial lock")
+	}
+	request.Paths = []string{a}
+	if err := mcl.UpdateLock(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(readLock(), "/second.yaml") {
+		t.Fatal("single-entry update retained stale dependencies")
+	}
+}

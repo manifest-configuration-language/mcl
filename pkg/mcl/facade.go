@@ -199,7 +199,15 @@ type EvaluationRequest = engine.EvaluationRequest
 // EvaluationResult contains the evaluated Bundle, discovered project root, and project-relative files read during evaluation.
 type EvaluationResult = engine.EvaluationResult
 
-// UpdateLockRequest configures a dependency lock update across one or more target operations.
+// DependencyRequest selects a single Input or a set of file and directory Paths within one project.
+type DependencyRequest = engine.DependencyRequest
+
+// FetchLocked fills the dependency cache for all selected entrypoints without modifying mcl.lock.
+func FetchLocked(ctx context.Context, request DependencyRequest) error {
+	return engine.FetchLocked(ctx, request)
+}
+
+// UpdateLockRequest configures a dependency lock update across one or more entrypoints and operations.
 type UpdateLockRequest = engine.UpdateLockRequest
 
 // Evaluate validates request and evaluates the MCL project under ctx.
