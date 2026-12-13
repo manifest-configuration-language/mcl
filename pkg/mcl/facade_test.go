@@ -666,7 +666,14 @@ data:
 
 func TestDependencyEntrypointUnionIsAtomic(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " + strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), ".yaml") + "\n"))
+		switch r.URL.Path {
+		case "/first.yaml":
+			_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: first\n"))
+		case "/second.yaml":
+			_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: second\n"))
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	defer server.Close()
 	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
