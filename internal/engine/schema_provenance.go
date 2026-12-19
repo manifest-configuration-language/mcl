@@ -2,11 +2,35 @@ package engine
 
 import (
 	"strings"
+	"sync"
 
 	"github.com/manifest-configuration-language/mcl/internal/k8sschema"
 	semtypes "github.com/manifest-configuration-language/mcl/internal/types"
 	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 )
+
+type mergeTopologySchemaKey struct {
+	kubernetesVersion string
+	apiVersion        string
+	kind              string
+}
+
+var cachedMergeTopologySchemas sync.Map //nolint:gochecknoglobals
+
+func cachedBuiltinMergeTopologySchema(kubernetesVersion, apiVersion, kind string) (*ResolvedType, bool) {
+	key := mergeTopologySchemaKey{kubernetesVersion: kubernetesVersion, apiVersion: apiVersion, kind: kind}
+	if cached, ok := cachedMergeTopologySchemas.Load(key); ok {
+		return cached.(*ResolvedType), true
+	}
+	schema, exists := builtinKubernetesSchemaTypeForVersion(kubernetesVersion, apiVersion, kind)
+	if !exists {
+		return nil, false
+	}
+	topology := mergeTopologySchema(schema)
+	actual, _ := cachedMergeTopologySchemas.LoadOrStore(key, &topology)
+
+	return actual.(*ResolvedType), true
+}
 
 func annotateRuntimeKubernetesSchema(value *RuntimeValue, module *ModuleContext) {
 	if value == nil || module == nil {
@@ -21,9 +45,12 @@ func annotateRuntimeKubernetesSchema(value *RuntimeValue, module *ModuleContext)
 	if !hasVersion || !hasKind {
 		return
 	}
-	if schema, exists := builtinKubernetesSchemaTypeForVersion(module.KubernetesVersion, apiVersion, kind); exists {
-		topology := mergeTopologySchema(schema)
-		annotateRuntimeSchemaProvenance(value, apiVersion+"/"+kind, "", &topology)
+	resourceType := apiVersion + "/" + kind
+	if topology, exists := cachedBuiltinMergeTopologySchema(module.KubernetesVersion, apiVersion, kind); exists {
+		if existing := runtimeSchemaProvenance(*value); existing != nil && !existing.Unknown && existing.Path == "" && existing.ResourceType == resourceType && existing.Type == topology {
+			return
+		}
+		annotateRuntimeSchemaProvenance(value, resourceType, "", topology)
 		return
 	}
 	group, version := "", apiVersion
@@ -126,7 +153,7 @@ func mergeSchemaForProvenance(provenance SchemaProvenance, module *ModuleContext
 
 func annotateRuntimeKubernetesMergeSchema(base *RuntimeValue, patch RuntimeValue, module *ModuleContext) {
 	annotateRuntimeKubernetesSchema(base, module)
-	if provenance := runtimeSchemaProvenance(*base); provenance != nil {
+	if provenance := runtimeSchemaProvenance(*base); provenance != nil && (provenance.Path != "" || provenance.Unknown) {
 		if schema := mergeSchemaForProvenance(*provenance, module); schema != nil {
 			annotateRuntimeSchemaProvenancePath(base, provenance.ResourceType, provenance.Path, provenance.PathSegments, schema)
 		}

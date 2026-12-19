@@ -523,8 +523,13 @@ func annotateUnknownRuntimeSchemaPath(value *RuntimeValue, resourceType, path st
 	if value == nil {
 		return
 	}
+	if value.Kind() != Node {
+		if existing := runtimeSchemaProvenance(*value); existing != nil && existing.Unknown && existing.ResourceType == resourceType && existing.Path == path {
+			return
+		}
+	}
 	for current := value; current != nil; current = current.Base {
-		current.EnsureTyping().SchemaProvenance = &SchemaProvenance{ResourceType: resourceType, Path: path, PathSegments: slices.Clone(pathSegments), Unknown: true}
+		current.EnsureTyping().SchemaProvenance = &SchemaProvenance{ResourceType: resourceType, Path: path, PathSegments: pathSegments, Unknown: true}
 		if current.Kind() != Node {
 			break
 		}
@@ -541,7 +546,10 @@ func annotateUnknownRuntimeSchemaPath(value *RuntimeValue, resourceType, path st
 			if path != "" {
 				childPath = path + "." + childPath
 			}
-			annotateUnknownRuntimeSchemaPath(&contents.Map[index].Value, resourceType, childPath, append(slices.Clone(pathSegments), SchemaPathSegment{Field: contents.Map[index].Key}))
+			childSegments := make([]SchemaPathSegment, len(pathSegments)+1)
+			copy(childSegments, pathSegments)
+			childSegments[len(pathSegments)] = SchemaPathSegment{Field: contents.Map[index].Key}
+			annotateUnknownRuntimeSchemaPath(&contents.Map[index].Value, resourceType, childPath, childSegments)
 		}
 	case List, AdapterBundle:
 		itemPath := "[]"
@@ -549,10 +557,15 @@ func annotateUnknownRuntimeSchemaPath(value *RuntimeValue, resourceType, path st
 			itemPath = path + "[]"
 		}
 		for index := range contents.List {
-			annotateUnknownRuntimeSchemaPath(&contents.List[index], resourceType, itemPath, append(slices.Clone(pathSegments), SchemaPathSegment{ListElement: true}))
+			childSegments := make([]SchemaPathSegment, len(pathSegments)+1)
+			copy(childSegments, pathSegments)
+			childSegments[len(pathSegments)] = SchemaPathSegment{ListElement: true}
+			annotateUnknownRuntimeSchemaPath(&contents.List[index], resourceType, itemPath, childSegments)
 		}
 	}
 }
+
+var anySchemaResolvedType = ResolvedType{Name: typeAny}
 
 func annotateRuntimeSchemaProvenance(value *RuntimeValue, resourceType, path string, schemaType *ResolvedType) {
 	annotateRuntimeSchemaProvenancePath(value, resourceType, path, nil, schemaType)
@@ -562,8 +575,13 @@ func annotateRuntimeSchemaProvenancePath(value *RuntimeValue, resourceType, path
 	if value == nil || schemaType == nil {
 		return
 	}
+	if value.Kind() != Node {
+		if existing := runtimeSchemaProvenance(*value); existing != nil && !existing.Unknown && existing.ResourceType == resourceType && existing.Path == path && existing.Type == schemaType {
+			return
+		}
+	}
 	for current := value; current != nil; current = current.Base {
-		current.EnsureTyping().SchemaProvenance = &SchemaProvenance{ResourceType: resourceType, Path: path, PathSegments: slices.Clone(pathSegments), Type: schemaType}
+		current.EnsureTyping().SchemaProvenance = &SchemaProvenance{ResourceType: resourceType, Path: path, PathSegments: pathSegments, Type: schemaType}
 		if current.Kind() != Node {
 			break
 		}
@@ -579,26 +597,31 @@ func annotateRuntimeSchemaProvenancePath(value *RuntimeValue, resourceType, path
 			entry := &contents.Map[index]
 			fieldType, exists := schemaFieldType(*schemaType, entry.Key)
 			if !exists {
-				fieldType = new(ResolvedType{Name: typeAny})
+				fieldType = &anySchemaResolvedType
 			}
 			fieldPath := entry.Key
 			if path != "" {
 				fieldPath = path + "." + fieldPath
 			}
-			annotateRuntimeSchemaProvenancePath(&entry.Value, resourceType, fieldPath, append(slices.Clone(pathSegments), SchemaPathSegment{Field: entry.Key}), fieldType)
+			childSegments := make([]SchemaPathSegment, len(pathSegments)+1)
+			copy(childSegments, pathSegments)
+			childSegments[len(pathSegments)] = SchemaPathSegment{Field: entry.Key}
+			annotateRuntimeSchemaProvenancePath(&entry.Value, resourceType, fieldPath, childSegments, fieldType)
 		}
 	case List, AdapterBundle:
 		elementType, exists := schemaElementType(*schemaType)
 		if !exists {
-			unknownType := ResolvedType{Name: typeAny}
-			elementType = &unknownType
+			elementType = &anySchemaResolvedType
 		}
 		itemPath := "[]"
 		if path != "" {
 			itemPath = path + "[]"
 		}
 		for index := range contents.List {
-			annotateRuntimeSchemaProvenancePath(&contents.List[index], resourceType, itemPath, append(slices.Clone(pathSegments), SchemaPathSegment{ListElement: true}), elementType)
+			childSegments := make([]SchemaPathSegment, len(pathSegments)+1)
+			copy(childSegments, pathSegments)
+			childSegments[len(pathSegments)] = SchemaPathSegment{ListElement: true}
+			annotateRuntimeSchemaProvenancePath(&contents.List[index], resourceType, itemPath, childSegments, elementType)
 		}
 	}
 }
