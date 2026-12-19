@@ -77,9 +77,10 @@ type EvaluationRequest struct {
 
 // EvaluationResult contains the evaluated Bundle, discovered project root, and project-relative files read during evaluation.
 type EvaluationResult struct {
-	Bundle      Bundle
-	ProjectRoot string
-	ReadFiles   []string
+	Bundle             Bundle
+	ProjectRoot        string
+	ReadFiles          []string
+	OperationDependent bool
 	// WatchCandidates lists missing local inputs without treating them as successfully read.
 	WatchCandidates []string
 }
@@ -524,7 +525,13 @@ func evaluatePreparedTarget(ctx context.Context, target preparedEvaluationTarget
 	if err != nil {
 		return resultWithReads(err)
 	}
-	return EvaluationResult{Bundle: bundle, ProjectRoot: target.root, ReadFiles: target.files.readPaths(), WatchCandidates: target.files.projectFS.WatchCandidates()}, nil
+	return EvaluationResult{
+		Bundle:             bundle,
+		ProjectRoot:        target.root,
+		ReadFiles:          target.files.readPaths(),
+		OperationDependent: pending.loader.projectSession.operationDependent,
+		WatchCandidates:    target.files.projectFS.WatchCandidates(),
+	}, nil
 }
 
 type pendingEvaluation struct {
@@ -551,6 +558,7 @@ func startProjectEvaluation(ctx context.Context, target preparedEvaluationTarget
 		dependencies:                lock,
 		operation:                   string(operation),
 		allowNondeterministicOutput: target.options.AllowNondeterministicOutput,
+		disableHelmSourceMapping:    target.options.DisableHelmSourceMapping,
 		kubernetesVersion:           target.options.KubernetesVersion,
 		parameters:                  maps.Clone(parameters),
 		parameterSources:            cloneParameterSources(target.options.ParameterSources),

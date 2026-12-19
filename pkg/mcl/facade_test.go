@@ -839,3 +839,88 @@ cluster = "blue"
 		t.Fatal("full update retained an unreferenced dependency")
 	}
 }
+
+func TestEvaluateOperationDependentAndDisableHelmSourceMapping(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("mcl.toml", "")
+	write("plain/main.mcl", `emit resource "v1/ConfigMap":
+  metadata:
+    name: "plain"
+`)
+	plainRes, err := mcl.Evaluate(t.Context(), mcl.EvaluationRequest{
+		Input:     mcl.FileInput{Path: filepath.Join(root, "plain/main.mcl")},
+		Operation: mcl.OperationCreate,
+	})
+	if err != nil {
+		t.Fatalf("plain evaluate failed: %v", err)
+	}
+	if plainRes.OperationDependent {
+		t.Fatal("plain module reported OperationDependent=true, want false")
+	}
+
+	write("helm/chart/Chart.yaml", "apiVersion: v2\nname: sample\nversion: 0.1.0\n")
+	write("helm/chart/templates/cm.yaml", `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+data:
+  install: {{ .Release.IsInstall | quote }}
+`)
+	write("helm/main.mcl", `import "std:helm" as helm
+
+emit each helm.render("./chart", {
+  releaseName: "demo",
+  namespace: "default",
+  kubeVersion: "v1.35.10",
+  apiVersions: [],
+},)
+`)
+
+	withoutMapping, err := mcl.Evaluate(t.Context(), mcl.EvaluationRequest{
+		Input:     mcl.FileInput{Path: filepath.Join(root, "helm/main.mcl")},
+		Operation: mcl.OperationCreate,
+		Options:   mcl.EvaluationOptions{DisableHelmSourceMapping: true},
+	})
+	if err != nil {
+		t.Fatalf("helm evaluate (DisableHelmSourceMapping=true) failed: %v", err)
+	}
+	if !withoutMapping.OperationDependent {
+		t.Fatal("helm module reported OperationDependent=false, want true")
+	}
+
+	withMapping, err := mcl.Evaluate(t.Context(), mcl.EvaluationRequest{
+		Input:     mcl.FileInput{Path: filepath.Join(root, "helm/main.mcl")},
+		Operation: mcl.OperationCreate,
+		Options:   mcl.EvaluationOptions{DisableHelmSourceMapping: false},
+	})
+	if err != nil {
+		t.Fatalf("helm evaluate (DisableHelmSourceMapping=false) failed: %v", err)
+	}
+
+	yamlA, err := mcl.RenderOperation(withoutMapping.Bundle, string(mcl.OperationCreate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	yamlB, err := mcl.RenderOperation(withMapping.Bundle, string(mcl.OperationCreate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.EqualFunc(yamlA, yamlB, func(a, b mcl.RenderedFile) bool {
+		return a.Name == b.Name && slices.Equal(a.Content, b.Content)
+	}) {
+		t.Fatalf("rendered manifests differ with DisableHelmSourceMapping:\n%v\nvs\n%v", yamlA, yamlB)
+	}
+}

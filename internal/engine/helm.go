@@ -19,8 +19,9 @@ import (
 )
 
 type helmRenderCacheValue struct {
-	rendered      map[string]string
-	fieldMappings map[string][]helmrender.FieldMapping
+	rendered         map[string]string
+	fieldMappings    map[string][]helmrender.FieldMapping
+	hasFieldMappings bool
 }
 
 var helmRenderedCache renderCache[helmRenderCacheValue]
@@ -106,6 +107,7 @@ type helmPreparedRender struct {
 	cacheKey                    string
 	cacheKeyAvailable           bool
 	allowNondeterministicOutput bool
+	disableSourceMapping        bool
 }
 
 type helmRenderedChart struct {
@@ -171,6 +173,9 @@ func helmRender(arguments []RuntimeValue, state *EvaluationState) (RuntimeValue,
 			return RuntimeValue{}, err
 		}
 	}
+	if state != nil && state.Module != nil && state.Module.operationDependent != nil {
+		*state.Module.operationDependent = true
+	}
 	options.allowNondeterministicOutput = state != nil && state.Module != nil && state.Module.AllowNondeterministicOutput
 	if operationOverride != "" {
 		options.operation = operationOverride
@@ -185,6 +190,10 @@ func helmRender(arguments []RuntimeValue, state *EvaluationState) (RuntimeValue,
 	prepared, err := prepareHelmRender(loaded, options, projectRoot)
 	if err != nil {
 		return RuntimeValue{}, err
+	}
+	if state != nil && state.Module != nil && state.Module.DisableHelmSourceMapping {
+		prepared.disableSourceMapping = true
+		prepared.mappingValues = nil
 	}
 	ctx, cancel := context.WithTimeout(parentContext, 30*time.Second)
 	defer cancel()
@@ -238,9 +247,11 @@ func prepareHelmRender(loaded helmLoadedChart, options helmRenderOptions, projec
 func renderHelmTemplates(ctx context.Context, prepared helmPreparedRender, allocations *runtimeAllocationBudget, filesystems ...*projectFilesystem) (helmRenderedChart, error) {
 	result := helmRenderedChart{prepared: prepared}
 	if prepared.cacheKeyAvailable {
-		if cached, ok := helmRenderedCache.get(prepared.cacheKey); ok {
+		if cached, ok := helmRenderedCache.get(prepared.cacheKey); ok && (prepared.disableSourceMapping || cached.hasFieldMappings) {
 			result.templates = cloneHelmRenderedTemplates(cached.rendered)
-			result.fieldMappings = cloneHelmFieldMappings(cached.fieldMappings)
+			if !prepared.disableSourceMapping {
+				result.fieldMappings = cloneHelmFieldMappings(cached.fieldMappings)
+			}
 		}
 	}
 	if result.templates == nil {
@@ -255,7 +266,7 @@ func renderHelmTemplates(ctx context.Context, prepared helmPreparedRender, alloc
 		}
 		result.templates = rendered.Templates
 		result.usedNondeterminism = rendered.UsedNondeterminism
-		if !prepared.allowNondeterministicOutput || !rendered.UsedNondeterminism {
+		if !prepared.disableSourceMapping && (!prepared.allowNondeterministicOutput || !rendered.UsedNondeterminism) {
 			result.fieldMappings, err = helmRenderedFieldMappings(ctx, prepared.chart, prepared.mappingValues, rendered.Templates, allocations)
 			if err != nil {
 				return helmRenderedChart{}, err
@@ -263,7 +274,9 @@ func renderHelmTemplates(ctx context.Context, prepared helmPreparedRender, alloc
 		}
 		if prepared.cacheKeyAvailable && (!prepared.allowNondeterministicOutput || !rendered.UsedNondeterminism) {
 			cached := helmRenderCacheValue{
-				rendered: cloneHelmRenderedTemplates(result.templates), fieldMappings: cloneHelmFieldMappings(result.fieldMappings),
+				rendered:         cloneHelmRenderedTemplates(result.templates),
+				fieldMappings:    cloneHelmFieldMappings(result.fieldMappings),
+				hasFieldMappings: !prepared.disableSourceMapping,
 			}
 			helmRenderedCache.set(prepared.cacheKey, cached, helmRenderCacheWeight(cached))
 		}

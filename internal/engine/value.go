@@ -58,9 +58,11 @@ type ModuleContext struct {
 	Dependencies                *dependency.Lock
 	HelmOperation               string
 	AllowNondeterministicOutput bool
+	DisableHelmSourceMapping    bool
 	KubernetesVersion           string
 	Analysis                    *TypeAnalysisContext
 	CRDSchemas                  map[customResourceDefinitionKey]crdVersionSchema
+	operationDependent          *bool
 }
 
 func valueStringField(value Value, key string) (string, bool) {

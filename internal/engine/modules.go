@@ -27,6 +27,7 @@ const (
 // EvaluationOptionsはMCL評価全体に適用する実行オプションを保持します。
 type EvaluationOptions struct {
 	AllowNondeterministicOutput bool
+	DisableHelmSourceMapping    bool
 	// CacheDirectory shares digest-addressed dependencies between project evaluations. It must be absolute and requires an OS-backed project filesystem; empty keeps the project-local cache.
 	CacheDirectory string
 	// CacheMaxBytes limits the total size in bytes of cached dependencies under CacheDirectory (or the project cache); non-positive values fall back to MCL_CACHE_MAX_BYTES or the 1 GiB default.
@@ -78,6 +79,7 @@ type moduleLoader struct {
 	dependencies                *dependency.Lock
 	operation                   string
 	allowNondeterministicOutput bool
+	disableHelmSourceMapping    bool
 	kubernetesVersion           string
 	parameters                  map[string]jsontext.Value
 	parameterSources            map[string]ParameterSource
@@ -192,7 +194,7 @@ func (loader *moduleLoader) evaluateModule(path string, entry bool, inputs map[s
 	if err := loadTypeSchemaFilesWithFilesystem(types, loader.root, path, loader.dependencies, loader.files, loader.projectSession.analysis); err != nil {
 		return nil, nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
-	moduleContext := &ModuleContext{Context: loader.ctx, ProjectRoot: loader.root, filesystem: loader.files, Dependencies: loader.dependencies, HelmOperation: loader.operation, AllowNondeterministicOutput: loader.allowNondeterministicOutput, KubernetesVersion: loader.kubernetesVersion, Analysis: loader.projectSession.analysis, CRDSchemas: loader.crdSchemas}
+	moduleContext := &ModuleContext{Context: loader.ctx, ProjectRoot: loader.root, filesystem: loader.files, Dependencies: loader.dependencies, HelmOperation: loader.operation, AllowNondeterministicOutput: loader.allowNondeterministicOutput, DisableHelmSourceMapping: loader.disableHelmSourceMapping, KubernetesVersion: loader.kubernetesVersion, Analysis: loader.projectSession.analysis, CRDSchemas: loader.crdSchemas, operationDependent: &loader.projectSession.operationDependent}
 	state := &EvaluationState{
 		EvaluationSession: loader.session,
 		Environment:       make(map[string]RuntimeValue), StaticTypes: make(map[string]TypeAnalysis), Types: types,

@@ -712,11 +712,14 @@ func Prepare(loaded Chart, options RenderOptions, projectRoot string) (Prepared,
 	releaseOptions := common.ReleaseOptions{
 		Name: options.ReleaseName, Namespace: options.Namespace, Revision: options.Revision,
 	}
+	releaseMode := ""
 	switch options.Operation {
 	case "create":
 		releaseOptions.IsInstall = true
+		releaseMode = "create"
 	case "update":
 		releaseOptions.IsUpgrade = true
+		releaseMode = "update"
 	case "delete", "rollback", "verify":
 	}
 	values, err := util.ToRenderValues(loaded.source, options.Values, releaseOptions, &capabilities)
@@ -758,7 +761,7 @@ func Prepare(loaded Chart, options RenderOptions, projectRoot string) (Prepared,
 			AllowNondeterministicOutput bool
 			RenderValues                map[string]any
 		}{
-			Format: "helm-render-v3", ChartDigest: loaded.ContentDigest, Operation: options.Operation,
+			Format: "helm-render-v3", ChartDigest: loaded.ContentDigest, Operation: releaseMode,
 			ReleaseName: options.ReleaseName, Namespace: options.Namespace, Revision: options.Revision,
 			KubeVersion: options.KubeVersion, APIVersions: options.APIVersions, LookupResources: options.LookupResources,
 			Now: options.Now, AllowNondeterministicOutput: options.AllowNondeterministicOutput, RenderValues: values,
