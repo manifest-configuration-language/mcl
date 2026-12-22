@@ -233,18 +233,20 @@ func newRenderCommand() *cobra.Command {
 			operation, _ := command.Flags().GetString("operation")
 			outputDir, _ := command.Flags().GetString("output-dir")
 			format, _ := command.Flags().GetString("format")
+			redactSecrets, _ := command.Flags().GetBool("redact-secrets")
 			parameters, sources, allowNondeterministicOutput, err := commandEvaluationInputs(command)
 			if err != nil {
 				return err
 			}
 
-			return renderCommand(command.Context(), args[0], phase, operation, outputDir, format, parameters, command.OutOrStdout(), commandEvaluationOptions(command, allowNondeterministicOutput, sources))
+			return renderCommand(command.Context(), args[0], phase, operation, outputDir, format, redactSecrets, parameters, command.OutOrStdout(), commandEvaluationOptions(command, allowNondeterministicOutput, sources))
 		},
 	}
 	command.Flags().String("phase", "", "lifecycle phase to render")
 	command.Flags().String("operation", "", "operation to render")
 	command.Flags().String("output-dir", "", "directory for operation output files")
 	command.Flags().String("format", "yaml", "output format (yaml or json)")
+	command.Flags().Bool("redact-secrets", false, "drop Secret documents and remove data and stringData from nested Secrets")
 	addEvaluationInputFlags(command)
 	addKubernetesVersionFlag(command)
 
@@ -687,7 +689,7 @@ func evaluateBundle(ctx context.Context, path, operation string, parameters map[
 	return result.Bundle, nil
 }
 
-func renderCommand(ctx context.Context, path, phase, operation, outputDir, format string, parameters map[string]jsontext.Value, outputWriter io.Writer, evaluationOptions mcl.EvaluationOptions) error {
+func renderCommand(ctx context.Context, path, phase, operation, outputDir, format string, redactSecrets bool, parameters map[string]jsontext.Value, outputWriter io.Writer, evaluationOptions mcl.EvaluationOptions) error {
 	if operation != "" && phase != "" {
 		return errors.New("--operation and --phase cannot be used together")
 	}
@@ -705,6 +707,9 @@ func renderCommand(ctx context.Context, path, phase, operation, outputDir, forma
 		return err
 	}
 	plan := mcl.NewBundleOutputPlan(bundle)
+	if redactSecrets {
+		plan = plan.WithSecretRedaction()
+	}
 	if err := plan.Validate(); err != nil {
 		return err
 	}

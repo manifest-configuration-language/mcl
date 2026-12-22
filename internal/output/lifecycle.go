@@ -46,6 +46,7 @@ type BundleOutputPlan struct {
 	scopes               kubernetes.ScopeIndex
 	scopeErr             error
 	destinationNamespace string
+	redactSecrets        bool
 	outputLimit          int64
 	validated            map[string]bool
 	validatedAll         bool

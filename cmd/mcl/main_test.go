@@ -110,6 +110,81 @@ emit hook
 	}
 }
 
+func TestRenderRedactsSecrets(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	path := filepath.Join(root, "main.mcl")
+	source := `let secret =
+  apiVersion: "v1"
+  kind: "Secret"
+  metadata:
+    name: "credentials"
+  stringData:
+    password: "TOP_SECRET"
+let config =
+  apiVersion: "v1"
+  kind: "ConfigMap"
+  metadata:
+    name: "visible"
+emit secret
+emit config
+`
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	command := newRootCommand([]string{"render", path, "--redact-secrets"})
+	command.SetOut(&output)
+	if err := command.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("render command error = %v", err)
+	}
+	for _, absent := range []string{"TOP_SECRET", "Secret", "credentials"} {
+		if strings.Contains(output.String(), absent) {
+			t.Fatalf("render output contains %q: %s", absent, output.String())
+		}
+	}
+	if !strings.Contains(output.String(), "visible") {
+		t.Fatalf("render output lost the ConfigMap: %s", output.String())
+	}
+
+	project := filepath.Join(root, "project")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "mcl.toml"), []byte("[[project.entries]]\nglob = \"*.mcl\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "main.mcl"), []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "only-secret.mcl"), []byte(`let secret =
+  apiVersion: "v1"
+  kind: "Secret"
+  metadata:
+    name: "only"
+emit secret
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshots := filepath.Join(root, "snapshots")
+	for _, args := range [][]string{
+		{"update", "--all", "--project-dir", project},
+		{"render", "--all", "--project-dir", project, "--output-dir", snapshots, "--redact-secrets"},
+	} {
+		if _, err := projectRun(t, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	rendered := projectRead(t, snapshots, "_default/main.yaml")
+	if bytes.Contains(rendered, []byte("TOP_SECRET")) || bytes.Contains(rendered, []byte("credentials")) || !bytes.Contains(rendered, []byte("visible")) {
+		t.Fatalf("project render output not redacted: %s", rendered)
+	}
+	if _, err := os.Stat(filepath.Join(snapshots, "_default/only-secret.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("redaction left an empty file for an all-Secret entry: %v", err)
+	}
+}
+
 func TestParseParameterInputs(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

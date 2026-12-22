@@ -166,6 +166,7 @@ func projectCommand(ctx context.Context, c *cobra.Command) error {
 		req.DependencyMode = mcl.DependencyModeLockedFetch
 	}
 	output, _ := flags.GetString("output-dir")
+	redactSecrets, _ := flags.GetBool("redact-secrets")
 	if name == "render" && output == "" {
 		return errors.New("render --all requires --output-dir")
 	}
@@ -175,7 +176,7 @@ func projectCommand(ctx context.Context, c *cobra.Command) error {
 	}
 	switch name {
 	case "render":
-		return renderProject(output, format, op, results)
+		return renderProject(output, format, op, results, redactSecrets)
 	case "lint":
 		paths := map[string]bool{}
 		for _, res := range results {
@@ -207,7 +208,7 @@ func writeProjectJSON(c *cobra.Command, v any) error {
 	return err
 }
 
-func renderProject(output, format, operation string, results []mcl.ProjectResult) error {
+func renderProject(output, format, operation string, results []mcl.ProjectResult, redactSecrets bool) error {
 	files := make([]mcl.RenderedFile, 0, len(results))
 	for _, result := range results {
 		e := result.Entry
@@ -217,6 +218,9 @@ func renderProject(output, format, operation string, results []mcl.ProjectResult
 		}
 		name := filepath.Join(variant, filepath.FromSlash(strings.TrimSuffix(e.Path, ".mcl")))
 		plan := mcl.NewBundleOutputPlanForNamespace(result.Bundle, e.Namespace)
+		if redactSecrets {
+			plan = plan.WithSecretRedaction()
+		}
 		lifecycle := slices.ContainsFunc(result.Bundle.Artifacts, func(a mcl.Artifact) bool {
 			return len(a.Lifecycle.Events) != 1 || a.Lifecycle.Events[0] != "main" || a.Lifecycle.Wait || len(a.Lifecycle.Cleanup) > 0 || a.Lifecycle.Priority != 0 || a.Lifecycle.Identity != ""
 		})
@@ -226,6 +230,9 @@ func renderProject(output, format, operation string, results []mcl.ProjectResult
 				return err
 			}
 			for _, part := range parts {
+				if redactSecrets && len(part.Content) == 0 {
+					continue
+				}
 				part.Name = filepath.ToSlash(filepath.Join(name, part.Name))
 				files = append(files, part)
 			}
@@ -241,7 +248,13 @@ func renderProject(output, format, operation string, results []mcl.ProjectResult
 		if err != nil {
 			return err
 		}
+		if redactSecrets && len(body) == 0 {
+			continue
+		}
 		files = append(files, mcl.RenderedFile{Name: filepath.ToSlash(name) + "." + format, Content: body})
+	}
+	if redactSecrets && len(files) == 0 {
+		return errors.New("redaction left no output files to render")
 	}
 	return writeManagedOutput(output, files, true)
 }
