@@ -51,7 +51,7 @@ func (plan *BundleOutputPlan) WithSecretRedaction() *BundleOutputPlan {
 // redactDocument reports whether a top-level document is kept and returns the
 // value with nested Secret payloads removed.
 func redactDocument(root value.Value) (value.Value, bool) {
-	if mapKind(root) == "Secret" {
+	if mapKind(nodeContents(root)) == "Secret" {
 		return value.Value{}, false
 	}
 
@@ -59,6 +59,11 @@ func redactDocument(root value.Value) (value.Value, bool) {
 }
 
 func redactNested(node value.Value) value.Value {
+	if node.Kind == value.Node && node.Base != nil {
+		base := redactNested(*node.Base)
+		node.Base = &base
+		return node
+	}
 	if node.Kind == value.Map {
 		secret := mapKind(node) == "Secret"
 		entries := make([]value.Entry, 0, len(node.Map))

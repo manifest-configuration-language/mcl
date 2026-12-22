@@ -117,6 +117,45 @@ func TestSecretRedactionRemovesNestedPayloads(t *testing.T) {
 	}
 }
 
+func TestSecretRedactionUnwrapsNodes(t *testing.T) {
+	t.Parallel()
+
+	secret := testMap(
+		testEntry("kind", testString("Secret")),
+		testEntry("data", testMap(testEntry("password", testString("WRAPPED_SECRET")))),
+	)
+	wrappedSecret := value.Value{Kind: value.Node, Base: &secret}
+	template := testMap(
+		testEntry("kind", testString("Secret")),
+		testEntry("stringData", testMap(testEntry("token", testString("WRAPPED_TOKEN")))),
+	)
+	nested := testMap(
+		testEntry("apiVersion", testString("v1")),
+		testEntry("kind", testString("ConfigMap")),
+		testEntry("metadata", testMap(testEntry("name", testString("owner")))),
+		testEntry("template", value.Value{Kind: value.Node, Base: &template}),
+	)
+	plan := NewBundleOutputPlan([]value.Artifact{
+		{Value: wrappedSecret, Lifecycle: value.Lifecycle{Events: []string{PhaseMain}}},
+		{Value: nested, Lifecycle: value.Lifecycle{Events: []string{PhaseMain}}},
+	}, nil, nil).WithSecretRedaction()
+	if err := plan.Validate(); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	rendered, err := plan.RenderPhase(PhaseMain)
+	if err != nil {
+		t.Fatalf("RenderPhase() error = %v", err)
+	}
+	for _, secret := range []string{"WRAPPED_SECRET", "WRAPPED_TOKEN"} {
+		if strings.Contains(string(rendered), secret) {
+			t.Fatalf("output contains %q: %s", secret, rendered)
+		}
+	}
+	if strings.Count(string(rendered), `kind: "Secret"`) != 1 {
+		t.Fatalf("expected only the nested Secret: %s", rendered)
+	}
+}
+
 func TestSecretRedactionIsOptIn(t *testing.T) {
 	t.Parallel()
 
