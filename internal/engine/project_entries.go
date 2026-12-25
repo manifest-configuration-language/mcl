@@ -515,6 +515,12 @@ func DocumentTargets(input FileInput) ([]ProjectEntry, error) {
 			}
 		}
 	}
+	if len(entries) == 0 && !target.isDir {
+		entries, err = findAncestorIncludeEntries(target.files, config, relative, input.Overlays)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if len(entries) == 0 {
 		return []ProjectEntry{{Path: relative}}, nil
 	}
@@ -527,4 +533,70 @@ func DocumentTargets(input FileInput) ([]ProjectEntry, error) {
 		}
 	}
 	return entries, nil
+}
+
+func findAncestorIncludeEntries(files *projectFilesystem, config *projectConfig, relative string, overlays map[string]string) ([]ProjectEntry, error) {
+	relativeDir := path.Dir(relative)
+	var entries []ProjectEntry
+	for ancestor := path.Dir(relativeDir); ancestor != "." && ancestor != "/" && ancestor != ""; ancestor = path.Dir(ancestor) {
+		var matched []ProjectEntry
+		for _, d := range config.Project.Entries {
+			if !d.matcher.Match(ancestor) {
+				continue
+			}
+			includesTarget, err := directoryIncludesPath(files, ancestor, relative, relativeDir, overlays)
+			if err != nil {
+				return nil, err
+			}
+			if !includesTarget {
+				continue
+			}
+			targets, err := config.expand(files, d, ancestor, true)
+			if err != nil {
+				return nil, err
+			}
+			matched = append(matched, targets...)
+		}
+		if len(matched) > 0 {
+			entries = append(entries, matched...)
+			break
+		}
+	}
+	return entries, nil
+}
+
+func directoryIncludesPath(files *projectFilesystem, dir, targetFile, targetDir string, overlays map[string]string) (bool, error) {
+	absDir := filepath.Join(files.projectFS.Root(), filepath.FromSlash(dir))
+	mclFiles, err := files.listMCLFiles(absDir, overlays)
+	if err != nil {
+		return false, nil
+	}
+	for _, candidate := range mclFiles {
+		source, err := files.readLimitedFile(candidate)
+		if err != nil {
+			continue
+		}
+		module, err := ParseAST(string(source))
+		if err != nil {
+			continue
+		}
+		for _, node := range module.Nodes {
+			decl, ok := node.(*ImportDeclaration)
+			if !ok || !decl.Include || strings.HasPrefix(decl.ModulePath, "std:") {
+				continue
+			}
+			resolved, err := files.resolveModuleImport(candidate, decl.ModulePath)
+			if err != nil {
+				continue
+			}
+			resolvedRel, err := files.relativePath(resolved)
+			if err != nil {
+				continue
+			}
+			if resolvedRel == targetFile || resolvedRel == targetDir {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }

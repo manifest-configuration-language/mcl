@@ -125,6 +125,11 @@ func DependentMCLSourcesForProjectFS(projectRoot, targetPath string, files fs.FS
 	return project.DependentMCLSourcesForProjectFS(projectRoot, targetPath, files)
 }
 
+// DiscoverProjectRoot finds the closest enclosing directory containing mcl.toml.
+func DiscoverProjectRoot(directory string) (string, error) {
+	return discoverProjectRoot(directory)
+}
+
 func discoverProjectRoot(directory string) (string, error) {
 	return project.DiscoverRoot(directory)
 }

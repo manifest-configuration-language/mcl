@@ -413,6 +413,7 @@ func evaluateDocument(ctx context.Context, uri, source string, module syntax.Mod
 		if err != nil {
 			return nil, err
 		}
+		projectRoot, rootErr := engine.DiscoverProjectRoot(filepath.Dir(path))
 		var dependencies []string
 		for _, target := range targets {
 			evalInput := input
@@ -422,7 +423,11 @@ func evaluateDocument(ctx context.Context, uri, source string, module syntax.Mod
 					merged = make(map[string]string, 1)
 				}
 				merged[path] = source
-				evalInput = mcl.FileInput{Path: filepath.Dir(path), Overlays: merged}
+				evalPath := filepath.Dir(path)
+				if rootErr == nil && projectRoot != "" {
+					evalPath = filepath.Join(projectRoot, filepath.FromSlash(target.Path))
+				}
+				evalInput = mcl.FileInput{Path: evalPath, Overlays: merged}
 			}
 			result, err := mcl.Evaluate(ctx, mcl.EvaluationRequest{Input: evalInput, Parameters: target.Parameters})
 			if result.ProjectRoot != "" {
