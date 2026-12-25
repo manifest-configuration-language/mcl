@@ -411,14 +411,17 @@ export function createMclRuntime(options: RuntimeOptions = {}): MclRuntime {
         newPath?: string;
       } = {},
     ): Promise<MclResult> => {
-      const entrypoint = requestOptions.entrypoint ?? snapshot.defaultEntrypoint;
+      const isEvalOperation =
+        operation === "check" || operation === "evaluate" || operation === "render";
+      const entrypoint =
+        requestOptions.entrypoint ?? (isEvalOperation ? "." : snapshot.defaultEntrypoint);
       if (!entrypoint)
         throw new TypeError("Set entrypoint when the project has multiple MCL source files");
       const isDirectoryTarget =
+        isEvalOperation &&
         (entrypoint === "." ||
           (!Object.hasOwn(snapshot.files, entrypoint) &&
-            Object.keys(snapshot.files).some((key) => key.startsWith(`${entrypoint}/`)))) &&
-        (operation === "check" || operation === "evaluate" || operation === "render");
+            Object.keys(snapshot.files).some((key) => key.startsWith(`${entrypoint}/`))));
       if (isDirectoryTarget) {
         return execute(operation, "", requestOptions, entrypoint, { id, snapshot });
       }
