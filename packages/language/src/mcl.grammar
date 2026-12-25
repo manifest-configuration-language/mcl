@@ -7,7 +7,7 @@ ImportDeclaration { kw<"import"> kw<"text">? QuotedString kw<"as"> Identifier }
 IncludeDeclaration { kw<"include"> QuotedString (kw<"as"> Identifier)? (lineEnd | kw<"with"> ":" lineEnd RecordBlock) }
 Export { kw<"export"> }
 TypeDeclaration { Export? kw<"type"> Identifier TypeParameterList? "=" TypeExpression (kw<"using"> RuleReference)? }
-ParamDeclaration { kw<"param"> Identifier ":" TypeExpression ("=" Expression)? }
+ParamDeclaration { Export? kw<"param"> Identifier ":" TypeExpression ("=" Expression)? }
 TypeRecordDeclaration { Export? kw<"type"> Identifier TypeParameterList? "=" lineEnd TypeRecordBlock }
 LetDeclaration { Export? kw<"let"> Identifier TypeAnnotation? "=" Expression }
 LetBlockDeclaration { Export? kw<"let"> Identifier TypeAnnotation? "=" lineEnd Block }

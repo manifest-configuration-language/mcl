@@ -155,7 +155,7 @@ func (p *sourcePrinter) params(parameters []RuleParameter) string {
 func (p *sourcePrinter) binding(depth int, d *LetDeclaration) {
 	prefix := exported(d.Exported) + "let " + d.Name
 	if d.Parameter {
-		prefix = "param " + d.Name
+		prefix = exported(d.Exported) + "param " + d.Name
 	}
 	if d.Annotation != nil {
 		prefix += ": " + formatType(*d.Annotation)

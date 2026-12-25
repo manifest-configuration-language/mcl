@@ -140,11 +140,7 @@ export function createProjectSnapshot(
     .sort();
   if (sourcePaths.length === 0)
     throw new TypeError("Project must contain at least one MCL source file");
-  const defaultEntrypoint = Object.hasOwn(projectFiles, "main.mcl")
-    ? "main.mcl"
-    : sourcePaths.length === 1
-      ? sourcePaths[0]
-      : undefined;
+  const defaultEntrypoint = ".";
   return Object.freeze({
     files: Object.freeze(projectFiles),
     sizes: Object.freeze(fileSizes),

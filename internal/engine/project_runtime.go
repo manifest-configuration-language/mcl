@@ -49,6 +49,9 @@ type projectScope struct{ variant, group string }
 func (e ProjectEntry) scope() projectScope { return projectScope{e.Variant, e.Group} }
 
 func (c *projectConfig) target(t preparedEvaluationTarget, parameters map[string]jsontext.Value) (ProjectEntry, error) {
+	if len(c.Project.Entries) == 0 {
+		return ProjectEntry{Group: steadyGroup, Parameters: parameters}, nil
+	}
 	rel, err := t.files.relativePath(t.entry)
 	if err != nil {
 		return ProjectEntry{}, err
@@ -60,7 +63,7 @@ func (c *projectConfig) target(t preparedEvaluationTarget, parameters map[string
 			continue
 		}
 		matched = true
-		candidates, err := c.expand(t.files, d, rel)
+		candidates, err := c.expand(t.files, d, rel, t.isDir)
 		if err != nil {
 			return ProjectEntry{}, err
 		}
@@ -165,7 +168,11 @@ func runProject(ctx context.Context, req ProjectRequest, update, check bool) ([]
 		if entry.KubernetesVersion != "" {
 			options.KubernetesVersion = entry.KubernetesVersion
 		}
-		target, err := prepareEvaluationTarget(ctx, FileInput{Path: filepath.Join(root, filepath.FromSlash(entry.Path))}, options, req.DependencyMode, update)
+		entryPath := root
+		if entry.Path != "." {
+			entryPath = filepath.Join(root, filepath.FromSlash(entry.Path))
+		}
+		target, err := prepareEvaluationTarget(ctx, FileInput{Path: entryPath}, options, req.DependencyMode, update)
 		if err != nil {
 			return err
 		}

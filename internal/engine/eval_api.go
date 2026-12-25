@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -86,7 +87,7 @@ type EvaluationResult struct {
 }
 
 // DependencyRequest selects either a single Input or OS Paths in one project.
-// Directories recursively include regular main.mcl files. All entrypoints share
+// Directories recursively discover directories containing regular .mcl files. All targets share
 // the same parameters and options but have independent evaluation budgets.
 type DependencyRequest struct {
 	Paths      []string
@@ -102,6 +103,8 @@ type UpdateLockRequest = DependencyRequest
 type preparedEvaluationTarget struct {
 	root         string
 	entry        string
+	isDir        bool
+	entryFiles   []string
 	entryText    string
 	hasEntryText bool
 	overlays     map[string]string
@@ -302,7 +305,17 @@ func prepareFileEvaluationTarget(input FileInput, options EvaluationOptions, for
 	if err != nil {
 		return preparedEvaluationTarget{}, err
 	}
-	root, err := discoverProjectRoot(filepath.Dir(entry))
+	isDir := false
+	if input.Source == nil {
+		if info, statErr := os.Stat(entry); statErr == nil && info.IsDir() {
+			isDir = true
+		}
+	}
+	rootDir := entry
+	if !isDir {
+		rootDir = filepath.Dir(entry)
+	}
+	root, err := discoverProjectRoot(rootDir)
 	if err != nil {
 		return preparedEvaluationTarget{}, err
 	}
@@ -327,16 +340,29 @@ func prepareFileEvaluationTarget(input FileInput, options EvaluationOptions, for
 	target := preparedEvaluationTarget{
 		root:     root,
 		entry:    entry,
+		isDir:    isDir,
 		overlays: canonicalOverlays,
 		files:    files,
 		options:  options,
 	}
-	if input.Source != nil {
-		target.entryText = *input.Source
-		target.hasEntryText = true
-	} else if overlaySource, exists := canonicalOverlays[entry]; exists {
-		target.entryText = overlaySource
-		target.hasEntryText = true
+	if isDir {
+		entryFiles, err := files.listMCLFiles(entry, canonicalOverlays)
+		if err != nil {
+			return preparedEvaluationTarget{}, err
+		}
+		if len(entryFiles) == 0 {
+			return preparedEvaluationTarget{}, fmt.Errorf("no .mcl files in %q", entry)
+		}
+		target.entryFiles = entryFiles
+	} else {
+		target.entryFiles = []string{entry}
+		if input.Source != nil {
+			target.entryText = *input.Source
+			target.hasEntryText = true
+		} else if overlaySource, exists := canonicalOverlays[entry]; exists {
+			target.entryText = overlaySource
+			target.hasEntryText = true
+		}
 	}
 
 	return target, nil
@@ -361,7 +387,11 @@ func prepareProjectEvaluationTarget(input ProjectInput, options EvaluationOption
 	if input.FS == nil {
 		return preparedEvaluationTarget{}, errors.New("project filesystem is required")
 	}
-	if !validProjectPath(input.Entrypoint) {
+	entrypoint := input.Entrypoint
+	if entrypoint == "" {
+		entrypoint = "."
+	}
+	if entrypoint != "." && !validProjectPath(entrypoint) {
 		return preparedEvaluationTarget{}, fmt.Errorf("invalid project entry path %q", input.Entrypoint)
 	}
 	if options.CacheDirectory != "" {
@@ -385,7 +415,10 @@ func prepareProjectEvaluationTarget(input ProjectInput, options EvaluationOption
 		}
 	}
 	root := filepath.Clean(input.ProjectRoot)
-	entry := filepath.Join(root, filepath.FromSlash(input.Entrypoint))
+	entry := root
+	if entrypoint != "." {
+		entry = filepath.Join(root, filepath.FromSlash(entrypoint))
+	}
 	canonicalOverlays := make(map[string]string, len(input.Overlays))
 	for overlayPath, overlaySource := range input.Overlays {
 		if !validProjectPath(overlayPath) {
@@ -403,17 +436,43 @@ func prepareProjectEvaluationTarget(input ProjectInput, options EvaluationOption
 		options:  options,
 	}
 	if input.Source != nil {
+		if entrypoint == "." {
+			return preparedEvaluationTarget{}, errors.New("project source override requires a file entrypoint")
+		}
+		target.entryFiles = []string{entry}
 		target.entryText = *input.Source
 		target.hasEntryText = true
 	} else if overlaySource, exists := canonicalOverlays[entry]; exists {
+		target.entryFiles = []string{entry}
 		target.entryText = overlaySource
 		target.hasEntryText = true
 	} else {
-		resolved, err := files.resolveReadPath(entry)
-		if err != nil {
-			return preparedEvaluationTarget{}, fmt.Errorf("resolve entry source %q: %w", entry, err)
+		isDir := entrypoint == "."
+		if !isDir {
+			dirCheck, err := files.isDir(entry)
+			if err != nil {
+				return preparedEvaluationTarget{}, fmt.Errorf("resolve entry source %q: %w", entry, err)
+			}
+			isDir = dirCheck
 		}
-		target.entry = resolved
+		if isDir {
+			target.isDir = true
+			entryFiles, err := files.listMCLFiles(entry, canonicalOverlays)
+			if err != nil {
+				return preparedEvaluationTarget{}, err
+			}
+			if len(entryFiles) == 0 {
+				return preparedEvaluationTarget{}, fmt.Errorf("no .mcl files in %q", entry)
+			}
+			target.entryFiles = entryFiles
+		} else {
+			resolved, err := files.resolveReadPath(entry)
+			if err != nil {
+				return preparedEvaluationTarget{}, fmt.Errorf("resolve entry source %q: %w", entry, err)
+			}
+			target.entry = resolved
+			target.entryFiles = []string{resolved}
+		}
 	}
 
 	return target, nil
@@ -541,20 +600,33 @@ type pendingEvaluation struct {
 }
 
 func startProjectEvaluation(ctx context.Context, target preparedEvaluationTarget, operation Operation, parameters map[string]jsontext.Value, lock *dependency.Lock) (*pendingEvaluation, error) {
+	entryFiles := target.entryFiles
+	if len(entryFiles) == 0 {
+		entryFiles = []string{target.entry}
+	}
 	entryText := target.entryText
-	if !target.hasEntryText {
+	hasEntryText := target.hasEntryText
+	if !target.isDir && !hasEntryText {
 		data, err := target.files.readLimitedFile(target.entry)
 		if err != nil {
 			return nil, fmt.Errorf("read entry source %q: %w", target.entry, err)
 		}
 		entryText = string(data)
+		hasEntryText = true
+	}
+	targetFiles := make(map[string]bool, len(entryFiles))
+	for _, file := range entryFiles {
+		targetFiles[file] = true
 	}
 	loader := moduleLoader{
+		targetFiles:                 targetFiles,
+		skipUnknownParameterCheck:   len(entryFiles) > 1,
 		ctx:                         ctx,
 		root:                        target.root,
 		files:                       target.files,
 		entry:                       target.entry,
 		entryText:                   entryText,
+		hasEntryText:                hasEntryText,
 		dependencies:                lock,
 		operation:                   string(operation),
 		allowNondeterministicOutput: target.options.AllowNondeterministicOutput,
@@ -566,11 +638,28 @@ func startProjectEvaluation(ctx context.Context, target preparedEvaluationTarget
 		session:                     &EvaluationSession{Budget: &functionBudget{ctx: ctx}, Allocations: &runtimeAllocationBudget{}},
 		projectSession:              newProjectSession(),
 	}
-	_, runtimeBundle, state, err := loader.evaluateRuntime(target.entry, true)
-	if err != nil {
-		return nil, err
+	combined := &RuntimeBundle{}
+	declaredParams := make(map[string]struct{})
+	var lastState *EvaluationState
+	for _, file := range entryFiles {
+		_, fragment, state, err := loader.evaluateRuntime(file, true)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(declaredParams, state.declaredParameters)
+		combined.Artifacts = append(combined.Artifacts, fragment.Artifacts...)
+		combined.PendingChecks = append(combined.PendingChecks, fragment.PendingChecks...)
+		combined.PendingValidations = append(combined.PendingValidations, fragment.PendingValidations...)
+		lastState = state
 	}
-	return &pendingEvaluation{loader: &loader, runtime: runtimeBundle, state: state}, nil
+	if len(entryFiles) > 1 {
+		for _, name := range slices.Sorted(maps.Keys(parameters)) {
+			if _, exists := declaredParams[name]; !exists {
+				return nil, fmt.Errorf("unknown parameter %q", name)
+			}
+		}
+	}
+	return &pendingEvaluation{loader: &loader, runtime: combined, state: lastState}, nil
 }
 
 func (p *pendingEvaluation) finish(ctx context.Context, catalog schemaCatalogMap, rules []projectRule) (Bundle, error) {

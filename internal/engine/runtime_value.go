@@ -798,9 +798,11 @@ type EvaluationSession struct {
 
 // EvaluationStateはモジュールの環境と一回の実行で共有するEvaluationSessionを結び付けます。
 type EvaluationState struct {
-	loader            *moduleLoader
-	includeParameters map[string]RuntimeValue
-	includeChecks     []RuntimeTypeCheck
+	loader                    *moduleLoader
+	includeParameters         map[string]RuntimeValue
+	includeChecks             []RuntimeTypeCheck
+	skipUnknownParameterCheck bool
+	declaredParameters        map[string]struct{}
 	*EvaluationSession
 	Environment      map[string]RuntimeValue
 	RuntimeFrame     *runtimeFrame

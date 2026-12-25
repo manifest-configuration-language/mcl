@@ -83,3 +83,11 @@ func (filesystem *projectFilesystem) resolveModuleImport(importer, modulePath st
 func (filesystem *projectFilesystem) readLimitedFile(filename string) ([]byte, error) {
 	return filesystem.projectFS.ReadLimitedFile(filename, maxMCLSourceBytes)
 }
+
+func (filesystem *projectFilesystem) isDir(filename string) (bool, error) {
+	return filesystem.projectFS.IsDir(filename)
+}
+
+func (filesystem *projectFilesystem) listMCLFiles(dir string, overlays map[string]string) ([]string, error) {
+	return filesystem.projectFS.ListMCLFiles(dir, overlays)
+}

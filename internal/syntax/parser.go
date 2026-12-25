@@ -306,13 +306,13 @@ func (p *Parser) parseTopLevelDeclaration(lineToken sourceToken, header topLevel
 
 		return true, nil
 	}
-	if keyword == "param" && !header.exported {
+	if keyword == "param" {
 		if *definitionsStarted || *phase > 1 {
 			return true, fmt.Errorf("line %d: parameters must precede definitions and emit statements", lineToken.lineNumber)
 		}
 		*phase = 1
 		*parametersStarted = true
-		declaration, err := p.parameterDeclaration(lineToken, lineTokens)
+		declaration, err := p.parameterDeclaration(lineToken, lineTokens, header.exported)
 		if err != nil {
 			return true, err
 		}
@@ -547,7 +547,7 @@ findTypeDefinitionEqual:
 	return declaration, nil
 }
 
-func (p *Parser) parameterDeclaration(lineToken sourceToken, lineTokens []sourceToken) (*LetDeclaration, error) {
+func (p *Parser) parameterDeclaration(lineToken sourceToken, lineTokens []sourceToken, isExported bool) (*LetDeclaration, error) {
 	if len(lineTokens) < 3 || lineTokens[0].lexeme.kind != sourceLexemeIdentifier || p.sourceTokenLexemeText(lineTokens[1]) != ":" {
 		return nil, fmt.Errorf("line %d: expected param name: Type [= default]", lineToken.lineNumber)
 	}
@@ -616,7 +616,7 @@ func (p *Parser) parameterDeclaration(lineToken sourceToken, lineTokens []source
 	}
 	declaration := &LetDeclaration{
 		NodeMetadata: NodeMetadata{Line: lineToken.lineNumber, Span: p.statementSpan(lineToken, p.expressionTreeSpan(defaultExpr))},
-		Name:         name, Parameter: true, Expression: defaultExpr, Annotation: &typeSpec, NameSpan: nameToken.span,
+		Name:         name, Exported: isExported, Parameter: true, Expression: defaultExpr, Annotation: &typeSpec, NameSpan: nameToken.span,
 	}
 
 	return declaration, nil

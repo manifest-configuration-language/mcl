@@ -68,7 +68,10 @@ type HTTPCredentials struct {
 type HTTPCredentialProvider func(context.Context, string) (HTTPCredentials, error)
 
 type moduleLoader struct {
-	included map[string]bool
+	included                  map[string]bool
+	targetFiles               map[string]bool
+	includeInputs             map[string]RuntimeValue
+	skipUnknownParameterCheck bool
 	//nolint:containedctx // Contextはモジュール評価とAdapter呼び出しの間で共有します。
 	ctx                         context.Context
 	root                        string
@@ -76,6 +79,7 @@ type moduleLoader struct {
 	graph                       *moduleGraph
 	entry                       string
 	entryText                   string
+	hasEntryText                bool
 	dependencies                *dependency.Lock
 	operation                   string
 	allowNondeterministicOutput bool
@@ -153,14 +157,18 @@ func (loader *moduleLoader) evaluateModule(path string, entry bool, inputs map[s
 	if loader.session.Allocations == nil {
 		loader.session.Allocations = &runtimeAllocationBudget{}
 	}
-	if !entry {
-		if exports, cached := loader.projectSession.runtimeCache[path]; cached {
-			state := &EvaluationState{
-				EvaluationSession: loader.session,
-				Types:             maps.Clone(loader.projectSession.runtimeTypes[path]),
+	inTargetSet := entry || loader.targetFiles[path]
+	effectiveInputs := inputs
+	if effectiveInputs == nil && inTargetSet && loader.includeInputs != nil {
+		effectiveInputs = loader.includeInputs
+	}
+	useCache := inputs == nil
+	if useCache {
+		if cached, ok := loader.projectSession.evaluated[path]; ok && (cached.inTargetSet || !inTargetSet) {
+			if entry {
+				return slices.Clone(cached.exports), cached.bundle, cached.state, nil
 			}
-
-			return exports, &RuntimeBundle{}, state, nil
+			return slices.Clone(cached.exports), &RuntimeBundle{}, cached.state, nil
 		}
 	}
 	if loader.graph == nil {
@@ -170,17 +178,17 @@ func (loader *moduleLoader) evaluateModule(path string, entry bool, inputs map[s
 		return nil, nil, nil, err
 	}
 	defer loader.graph.leave(path)
-	source := loader.entryText
-	if path != loader.entry {
-		if overlaySource, exists := loader.overlays[path]; exists {
-			source = overlaySource
-		} else {
-			data, err := loader.files.readLimitedFile(path)
-			if err != nil {
-				return nil, nil, nil, fmt.Errorf("read module %q: %w", path, err)
-			}
-			source = string(data)
+	var source string
+	if (loader.hasEntryText || loader.entryText != "") && path == loader.entry {
+		source = loader.entryText
+	} else if overlaySource, exists := loader.overlays[path]; exists {
+		source = overlaySource
+	} else {
+		data, err := loader.files.readLimitedFile(path)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("read module %q: %w", path, err)
 		}
+		source = string(data)
 	}
 	module, err := loader.graph.parse(path, source)
 	if err != nil {
@@ -196,14 +204,19 @@ func (loader *moduleLoader) evaluateModule(path string, entry bool, inputs map[s
 	}
 	moduleContext := &ModuleContext{Context: loader.ctx, ProjectRoot: loader.root, filesystem: loader.files, Dependencies: loader.dependencies, HelmOperation: loader.operation, AllowNondeterministicOutput: loader.allowNondeterministicOutput, DisableHelmSourceMapping: loader.disableHelmSourceMapping, KubernetesVersion: loader.kubernetesVersion, Analysis: loader.projectSession.analysis, CRDSchemas: loader.crdSchemas, operationDependent: &loader.projectSession.operationDependent}
 	state := &EvaluationState{
-		EvaluationSession: loader.session,
-		Environment:       make(map[string]RuntimeValue), StaticTypes: make(map[string]TypeAnalysis), Types: types,
-		Stack: make(map[string]bool), SourcePath: path, Module: moduleContext,
+		EvaluationSession:         loader.session,
+		Environment:               make(map[string]RuntimeValue),
+		StaticTypes:               make(map[string]TypeAnalysis),
+		Types:                     types,
+		Stack:                     make(map[string]bool),
+		SourcePath:                path,
+		Module:                    moduleContext,
+		skipUnknownParameterCheck: loader.skipUnknownParameterCheck && inTargetSet,
 	}
 	state.loader = loader
-	if inputs != nil {
-		state.includeParameters = inputs
-	} else if entry {
+	if effectiveInputs != nil {
+		state.includeParameters = effectiveInputs
+	} else if inTargetSet {
 		state.Parameters = maps.Clone(loader.parameters)
 		state.ParameterSources = loader.parameterSources
 	}
@@ -244,17 +257,15 @@ func (loader *moduleLoader) evaluateModule(path string, entry bool, inputs map[s
 			if err != nil {
 				return nil, nil, nil, fmt.Errorf("%s:%d: %w", path, declaration.Line, err)
 			}
-			var dependencyBundle *RuntimeBundle
-			entries, dependencyBundle, _, err = loader.evaluateRuntime(dependency, false)
+			entries, _, _, err = loader.evaluateRuntime(dependency, false)
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			if dependencyBundle != nil && len(dependencyBundle.Artifacts) != 0 {
-				return nil, nil, nil, fmt.Errorf("imported module %q emitted values", dependency)
-			}
-			state.StaticTypes[declaration.Name] = loader.projectSession.runtimeExports[dependency]
-			for name, typeExpr := range loader.projectSession.runtimeTypes[dependency] {
-				state.Types[declaration.Name+"."+name] = typeExpr
+			if cached := loader.projectSession.evaluated[dependency]; cached != nil {
+				state.StaticTypes[declaration.Name] = cached.exportType
+				for name, typeExpr := range cached.exportedTypes {
+					state.Types[declaration.Name+"."+name] = typeExpr
+				}
 			}
 		}
 		if err := loader.session.Allocations.consume(len(entries) + 1); err != nil {
@@ -283,7 +294,7 @@ func (loader *moduleLoader) evaluateModule(path string, entry bool, inputs map[s
 	if err := loader.session.Allocations.consume(declarationValues); err != nil {
 		return nil, nil, nil, sourceDiagnostic(path, SourceSpan{}, err)
 	}
-	exports, bundle, err := evaluateModuleASTRuntime(module, state, entry)
+	exports, bundle, err := evaluateModuleASTRuntime(module, state, inTargetSet)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -291,23 +302,36 @@ func (loader *moduleLoader) evaluateModule(path string, entry bool, inputs map[s
 		bundle = &RuntimeBundle{}
 	}
 	bundle.PendingChecks = append(bundle.PendingChecks, state.includeChecks...)
-	if !entry {
-		loader.projectSession.runtimeCache[path] = slices.Clone(exports)
-		exportedTypes := make(map[string]ResolvedType)
-		typeScope := maps.Clone(state.Types)
-		scopeID := TypeScopeID(path)
-		state.Module.Analysis.registerScope(scopeID, typeScope)
-		for _, node := range module.Nodes {
-			declaration, ok := node.(*TypeDeclaration)
-			if ok && declaration.Exported {
-				typeExpr := state.Types[declaration.Name]
-				typeExpr.ScopeID = scopeID
-				typeExpr = expandStaticTypeAliases(typeExpr, state.Types, state.Module.Analysis, make(map[string]bool))
-				exportedTypes[declaration.Name] = typeExpr
-			}
+	exportedTypes := make(map[string]ResolvedType)
+	typeScope := maps.Clone(state.Types)
+	scopeID := TypeScopeID(path)
+	state.Module.Analysis.registerScope(scopeID, typeScope)
+	for _, node := range module.Nodes {
+		declaration, ok := node.(*TypeDeclaration)
+		if ok && declaration.Exported {
+			typeExpr := state.Types[declaration.Name]
+			typeExpr.ScopeID = scopeID
+			typeExpr = expandStaticTypeAliases(typeExpr, state.Types, state.Module.Analysis, make(map[string]bool))
+			exportedTypes[declaration.Name] = typeExpr
 		}
+	}
+	exportType := moduleExportAnalysis(exports, state)
+	if useCache {
+		loader.projectSession.evaluated[path] = &evaluatedModule{
+			exports:        slices.Clone(exports),
+			exportedTypes:  exportedTypes,
+			exportType:     exportType,
+			bundle:         bundle,
+			state:          state,
+			declaredParams: maps.Clone(state.declaredParameters),
+			inTargetSet:    inTargetSet,
+		}
+		loader.projectSession.runtimeCache[path] = slices.Clone(exports)
 		loader.projectSession.runtimeTypes[path] = exportedTypes
-		loader.projectSession.runtimeExports[path] = moduleExportAnalysis(exports, state)
+		loader.projectSession.runtimeExports[path] = exportType
+	}
+	if !entry {
+		return exports, &RuntimeBundle{}, state, nil
 	}
 
 	return exports, bundle, state, nil

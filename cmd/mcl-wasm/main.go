@@ -165,10 +165,19 @@ func handle(raw string, binaryArgument js.Value, projectID string) string {
 	if handleLanguageServiceOperation(input, &result, binaryArgument, sessionFiles, entrypoint) {
 		return marshal(result)
 	}
-	module, err := mcl.ParseAST(input.Source)
-	if err != nil {
-		result.Error = diagnosticError(input.Source, entrypoint, nil, err)
-		return marshal(result)
+	isDirEvaluation := (entrypoint == "." || (sessionFiles != nil && !strings.HasSuffix(entrypoint, ".mcl"))) &&
+		input.Source == "" &&
+		(input.Operation == "check" || input.Operation == "evaluate" || input.Operation == "render")
+	if entrypoint == "." && !isDirEvaluation {
+		entrypoint = "source.mcl"
+	}
+	var module mcl.ModuleAST
+	if !isDirEvaluation {
+		module, err = mcl.ParseAST(input.Source)
+		if err != nil {
+			result.Error = diagnosticError(input.Source, entrypoint, nil, err)
+			return marshal(result)
+		}
 	}
 	switch input.Operation {
 	case "parse":
@@ -180,14 +189,22 @@ func handle(raw string, binaryArgument js.Value, projectID string) string {
 	case "check", "evaluate", "render":
 		var projectFiles fs.FS
 		if sessionFiles != nil {
-			projectFiles = projectFilesystemView{filesystem: sessionFiles, excluded: entrypoint}
+			if isDirEvaluation {
+				projectFiles = sessionFiles
+			} else {
+				projectFiles = projectFilesystemView{filesystem: sessionFiles, excluded: entrypoint}
+			}
 		} else {
 			binaryFiles, binaryErr := copyBinaryFiles(binaryArgument, input.Source, input.Files)
 			if binaryErr != nil {
 				result.Error = &responseError{Code: "MCL-WASM-INPUT", Message: binaryErr.Error()}
 				return marshal(result)
 			}
-			projectFiles, err = newProjectFiles(input.Source, input.Files, binaryFiles, entrypoint)
+			excluded := entrypoint
+			if isDirEvaluation {
+				excluded = ""
+			}
+			projectFiles, err = newProjectFiles(input.Source, input.Files, binaryFiles, excluded)
 			if err != nil {
 				result.Error = &responseError{Code: "MCL-WASM-INPUT", Message: err.Error()}
 				return marshal(result)
@@ -199,12 +216,16 @@ func handle(raw string, binaryArgument js.Value, projectID string) string {
 		} else if input.Operation == "render" {
 			operation = app.EvaluationOperationRender
 		}
+		projectInput := mcl.ProjectInput{
+			ProjectRoot: browserProjectRoot(), Entrypoint: entrypoint,
+			FS: projectFiles,
+		}
+		if !isDirEvaluation {
+			projectInput.Source = new(input.Source)
+		}
 		evaluation, evalErr := (app.EvaluationService{Timeout: evaluationTime}).Run(context.Background(), app.EvaluationRequest{
-			Operation: operation,
-			Input: mcl.ProjectInput{
-				ProjectRoot: browserProjectRoot(), Entrypoint: entrypoint,
-				FS: projectFiles, Source: new(input.Source),
-			},
+			Operation:  operation,
+			Input:      projectInput,
 			Parameters: parameters,
 		})
 		if evalErr != nil {
@@ -278,6 +299,9 @@ func projectFilesForSession(projectID, entrypoint, source string) (*projectFiles
 	defer projectSessionMu.Unlock()
 	if activeProjectID != projectID || activeProject == nil {
 		return nil, errors.New("project session is unavailable; synchronize the project again")
+	}
+	if entrypoint == "." {
+		return activeProject, nil
 	}
 	content, err := fs.ReadFile(activeProject, entrypoint)
 	if err != nil {
@@ -392,8 +416,8 @@ func browserProjectRoot() string {
 }
 
 func projectEntrypoint(entrypoint string) (string, error) {
-	if entrypoint == "" {
-		return "main.mcl", nil
+	if entrypoint == "" || entrypoint == "." {
+		return ".", nil
 	}
 	if !validProjectPath(entrypoint) {
 		return "", fmt.Errorf("invalid project entrypoint %q", entrypoint)

@@ -20,7 +20,7 @@ func validateParameterDeclarations(module ModuleAST, state *EvaluationState, ent
 			continue
 		}
 		if !entry {
-			return sourceDiagnostic(declaration.SourcePath, declaration.Span, errors.New("parameters can only be declared in the entry module"))
+			return sourceDiagnostic(declaration.SourcePath, declaration.Span, errors.New("parameters can only be declared in target modules"))
 		}
 		if _, exists := declared[declaration.Name]; exists {
 			return sourceDiagnostic(declaration.SourcePath, declaration.NameSpan, fmt.Errorf("parameter %q is declared more than once", declaration.Name))
@@ -30,7 +30,10 @@ func validateParameterDeclarations(module ModuleAST, state *EvaluationState, ent
 			return sourceDiagnostic(declaration.SourcePath, declaration.Span, fmt.Errorf("parameter %q requires a type", declaration.Name))
 		}
 	}
-	if !entry {
+	if state != nil {
+		state.declaredParameters = declared
+	}
+	if !entry || (state != nil && state.skipUnknownParameterCheck) {
 		return nil
 	}
 	for _, name := range slices.Sorted(maps.Keys(state.includeParameters)) {

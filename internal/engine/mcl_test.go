@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json/jsontext"
 	"errors"
 	"os"
 	"path/filepath"
@@ -723,27 +724,94 @@ func TestEvaluateFileRejectsImportCyclesAndPathEscapes(t *testing.T) {
 	}
 }
 
-func TestImportedModuleCannotEmit(t *testing.T) {
+func TestImportedModuleSkipsEmitAndValidate(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "library.mcl"), []byte("let value = \"hidden output\"\nemit value\n"), 0o600); err != nil {
+	library := `export let value = "shared"
+rule valid(v: String):
+  require v == "valid"
+emit "hidden output"
+validate value "invalid" using valid
+`
+	if err := os.WriteFile(filepath.Join(root, "library.mcl"), []byte(library), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "main.mcl"), Source: new("import \"./library.mcl\" as library\nemit library.value\n")}}); err == nil || !strings.Contains(err.Error(), "cannot emit") {
-		t.Fatalf("Evaluate() error = %v, want imported emit diagnostic", err)
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "consumer.mcl"), Source: new("import \"./library.mcl\" as library\nemit library.value\n")}})
+	if err != nil {
+		t.Fatalf("Evaluate() error = %v", err)
+	}
+	if len(evaluated.Bundle.Artifacts) != 1 || evaluated.Bundle.Artifacts[0].Value.Text != "shared" {
+		t.Fatalf("artifacts = %#v, want single artifact \"shared\"", evaluated.Bundle.Artifacts)
 	}
 }
 
-func TestImportedModuleCannotValidate(t *testing.T) {
+func TestDirectoryEvaluationSharesImportsParamsAndNodeRefs(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	module := "rule valid(value: String):\n  require value == \"valid\"\nemit \"entry\"\nvalidate value \"invalid\" using valid\n"
-	if err := os.WriteFile(filepath.Join(root, "library.mcl"), []byte(module), 0o600); err != nil {
-		t.Fatal(err)
+	files := map[string]string{
+		"params.mcl": `export param cluster: String
+export fn label(name: String) -> String:
+  cluster + "-" + name
+`,
+		"service.mcl": `import "./params.mcl" as params
+export let serviceName = params.label("web")
+export let svc = node:
+  apiVersion: "v1"
+  kind: "Service"
+  metadata:
+    name: serviceName
+  spec:
+    ports:
+      - port: 80
+emit svc
+`,
+		"deployment.mcl": `import "./service.mcl" as service
+emit resource "apps/v1/Deployment":
+  metadata:
+    name: ref(service.svc).metadata.name
+  spec:
+    selector:
+      matchLabels:
+        app: service.serviceName
+    template:
+      metadata:
+        labels:
+          app: service.serviceName
+      spec:
+        containers:
+          - name: "web"
+            image: "nginx:1.27"
+`,
 	}
-	source := "import \"./library.mcl\" as library\n"
-	if _, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(root, "main.mcl"), Source: new(source)}}); err == nil {
-		t.Fatal("Evaluate() succeeded after silently dropping imported validation")
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{
+		Input:      FileInput{Path: root},
+		Parameters: map[string]jsontext.Value{"cluster": jsontext.Value(`"prod"`)},
+	})
+	if err != nil {
+		t.Fatalf("Evaluate(dir) error = %v", err)
+	}
+	if len(evaluated.Bundle.Artifacts) != 2 {
+		t.Fatalf("artifact count = %d, want 2 (deployment + service, params emits nothing)", len(evaluated.Bundle.Artifacts))
+	}
+	rendered, err := Render(evaluated.Bundle)
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	for _, want := range []string{`kind: "Deployment"`, `kind: "Service"`, `name: "prod-web"`, `app: "prod-web"`} {
+		if !strings.Contains(string(rendered), want) {
+			t.Fatalf("rendered YAML missing %q:\n%s", want, rendered)
+		}
+	}
+	if _, err := Evaluate(t.Context(), EvaluationRequest{
+		Input:      FileInput{Path: root},
+		Parameters: map[string]jsontext.Value{"cluster": jsontext.Value(`"prod"`), "extra": jsontext.Value(`1`)},
+	}); err == nil || !strings.Contains(err.Error(), "unknown parameter") {
+		t.Fatalf("Evaluate(dir) with unknown parameter error = %v, want unknown parameter", err)
 	}
 }
 

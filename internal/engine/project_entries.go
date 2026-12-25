@@ -92,7 +92,7 @@ func (c *projectConfig) validate() error {
 	}
 	for i := range c.Project.Entries {
 		d := &c.Project.Entries[i]
-		if !validProjectPath(d.Glob) || strings.ContainsAny(d.Glob, ":\\") {
+		if d.Glob != "." && (!validProjectPath(d.Glob) || strings.ContainsAny(d.Glob, ":\\")) {
 			return fmt.Errorf("invalid project entry glob %q", d.Glob)
 		}
 		pattern := strings.ReplaceAll(d.Glob, "**/", "{,**/}")
@@ -193,12 +193,44 @@ func (c *projectConfig) entries(files *projectFilesystem) ([]ProjectEntry, error
 		if err != nil {
 			return err
 		}
-		if filename == files.root {
-			return nil
-		}
 		if item.IsDir() {
-			if strings.HasPrefix(item.Name(), ".") {
+			if filename != files.root && strings.HasPrefix(item.Name(), ".") {
 				return filepath.SkipDir
+			}
+			rel := "."
+			if filename != files.root {
+				rel, err = files.relativePath(filename)
+				if err != nil {
+					return err
+				}
+			}
+			for i, d := range c.Project.Entries {
+				if !d.matcher.Match(rel) {
+					continue
+				}
+				mclFiles, err := files.listMCLFiles(filename, nil)
+				if err != nil {
+					return fmt.Errorf("entry %q: %w", rel, err)
+				}
+				if len(mclFiles) == 0 {
+					continue
+				}
+				root, err := discoverProjectRoot(filename)
+				if err != nil {
+					return err
+				}
+				if root != files.root {
+					return fmt.Errorf("entry %q belongs to nested project %q", rel, root)
+				}
+				matches[i]++
+				entries, err := c.expand(files, d, rel, true)
+				if err != nil {
+					return fmt.Errorf("entry %q: %w", rel, err)
+				}
+				if len(all)+len(entries) > maxProjectMCLFiles {
+					return fmt.Errorf("too many project targets (limit %d)", maxProjectMCLFiles)
+				}
+				all = append(all, entries...)
 			}
 			return nil
 		}
@@ -211,7 +243,7 @@ func (c *projectConfig) entries(files *projectFilesystem) ([]ProjectEntry, error
 				continue
 			}
 			if !strings.HasSuffix(rel, ".mcl") || !item.Type().IsRegular() {
-				return fmt.Errorf("entry %q must be a regular MCL source, not a symbolic link", rel)
+				return fmt.Errorf("entry %q must be a directory or regular MCL source, not a symbolic link", rel)
 			}
 			root, err := discoverProjectRoot(filepath.Dir(filename))
 			if err != nil {
@@ -221,7 +253,7 @@ func (c *projectConfig) entries(files *projectFilesystem) ([]ProjectEntry, error
 				return fmt.Errorf("entry %q belongs to nested project %q", rel, root)
 			}
 			matches[i]++
-			entries, err := c.expand(files, d, rel)
+			entries, err := c.expand(files, d, rel, false)
 			if err != nil {
 				return fmt.Errorf("entry %q: %w", rel, err)
 			}
@@ -251,12 +283,16 @@ func (c *projectConfig) entries(files *projectFilesystem) ([]ProjectEntry, error
 	return all, nil
 }
 
-func (c *projectConfig) expand(files *projectFilesystem, d projectDeclaration, rel string) ([]ProjectEntry, error) {
+func (c *projectConfig) expand(files *projectFilesystem, d projectDeclaration, rel string, isDir bool) ([]ProjectEntry, error) {
 	namespace := d.Namespace
 	inventory := ""
 	variants := map[string]any{d.Variant: map[string]any{}}
 	if d.Inventory != "" {
-		inventory = path.Join(path.Dir(rel), d.Inventory)
+		baseDir := rel
+		if !isDir {
+			baseDir = path.Dir(rel)
+		}
+		inventory = path.Join(baseDir, d.Inventory)
 		obj, err := loadProjectInventory(files, inventory)
 		if err != nil {
 			return nil, fmt.Errorf("inventory %q: %w", inventory, err)
@@ -366,15 +402,23 @@ func ProjectEntryFor(directory, relativePath, variant string) (*ProjectEntry, er
 	if err != nil || len(config.Project.Entries) == 0 {
 		return nil, err
 	}
-	if !validProjectPath(relativePath) || !strings.HasSuffix(relativePath, ".mcl") || strings.ContainsAny(relativePath, ":\\") {
+	if relativePath == "" {
+		relativePath = "."
+	}
+	if relativePath != "." && (!validProjectPath(relativePath) || strings.ContainsAny(relativePath, ":\\")) {
 		return nil, fmt.Errorf("invalid project entry path %q", relativePath)
 	}
-	for _, segment := range strings.Split(path.Dir(relativePath), "/") {
-		if segment != "." && strings.HasPrefix(segment, ".") {
-			return nil, fmt.Errorf("hidden project entry directory %q", segment)
+	if relativePath != "." {
+		for _, segment := range strings.Split(relativePath, "/") {
+			if segment != "." && strings.HasPrefix(segment, ".") {
+				return nil, fmt.Errorf("hidden project entry directory %q", segment)
+			}
 		}
 	}
-	filename := filepath.Join(root, filepath.FromSlash(relativePath))
+	filename := root
+	if relativePath != "." {
+		filename = filepath.Join(root, filepath.FromSlash(relativePath))
+	}
 	resolved, err := filepath.EvalSymlinks(filename)
 	if err != nil {
 		return nil, err
@@ -386,10 +430,23 @@ func ProjectEntryFor(directory, relativePath, variant string) (*ProjectEntry, er
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("project entry %q must be a regular file", relativePath)
+	isDir := info.IsDir()
+	if isDir {
+		mclFiles, err := files.listMCLFiles(filename, nil)
+		if err != nil {
+			return nil, fmt.Errorf("project entry %q: %w", relativePath, err)
+		}
+		if len(mclFiles) == 0 {
+			return nil, fmt.Errorf("project entry %q contains no .mcl files", relativePath)
+		}
+	} else if !info.Mode().IsRegular() || !strings.HasSuffix(relativePath, ".mcl") {
+		return nil, fmt.Errorf("project entry %q must be a directory or regular .mcl file", relativePath)
 	}
-	nearest, err := discoverProjectRoot(filepath.Dir(filename))
+	rootCheckDir := filename
+	if !isDir {
+		rootCheckDir = filepath.Dir(filename)
+	}
+	nearest, err := discoverProjectRoot(rootCheckDir)
 	if err != nil {
 		return nil, err
 	}
@@ -401,7 +458,7 @@ func ProjectEntryFor(directory, relativePath, variant string) (*ProjectEntry, er
 		if !d.matcher.Match(relativePath) {
 			continue
 		}
-		entries, err := config.expand(files, d, relativePath)
+		entries, err := config.expand(files, d, relativePath, isDir)
 		if err != nil {
 			return nil, err
 		}
@@ -439,22 +496,34 @@ func DocumentTargets(input FileInput) ([]ProjectEntry, error) {
 	}
 	var entries []ProjectEntry
 	for _, d := range config.Project.Entries {
-		if !d.matcher.Match(relative) {
+		if d.matcher.Match(relative) {
+			targets, err := config.expand(target.files, d, relative, target.isDir)
+			if err != nil {
+				return nil, err
+			}
+			entries = append(entries, targets...)
 			continue
 		}
-		targets, err := config.expand(target.files, d, relative)
-		if err != nil {
-			return nil, err
+		if !target.isDir {
+			parent := path.Dir(relative)
+			if d.matcher.Match(parent) {
+				targets, err := config.expand(target.files, d, parent, true)
+				if err != nil {
+					return nil, err
+				}
+				entries = append(entries, targets...)
+			}
 		}
-		entries = append(entries, targets...)
 	}
 	if len(entries) == 0 {
 		return []ProjectEntry{{Path: relative}}, nil
 	}
-	slices.SortFunc(entries, func(a, b ProjectEntry) int { return strings.Compare(a.Variant, b.Variant) })
+	slices.SortFunc(entries, func(a, b ProjectEntry) int {
+		return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Variant, b.Variant))
+	})
 	for i := 1; i < len(entries); i++ {
-		if entries[i-1].Variant == entries[i].Variant {
-			return nil, fmt.Errorf("duplicate project target %q variant %q", relative, entries[i].Variant)
+		if entries[i-1].Path == entries[i].Path && entries[i-1].Variant == entries[i].Variant {
+			return nil, fmt.Errorf("duplicate project target %q variant %q", entries[i].Path, entries[i].Variant)
 		}
 	}
 	return entries, nil

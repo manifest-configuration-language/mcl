@@ -415,7 +415,16 @@ func evaluateDocument(ctx context.Context, uri, source string, module syntax.Mod
 		}
 		var dependencies []string
 		for _, target := range targets {
-			result, err := mcl.Evaluate(ctx, mcl.EvaluationRequest{Input: input, Parameters: target.Parameters})
+			evalInput := input
+			if target.Path != "" && !strings.HasSuffix(target.Path, ".mcl") {
+				merged := maps.Clone(overlays)
+				if merged == nil {
+					merged = make(map[string]string, 1)
+				}
+				merged[path] = source
+				evalInput = mcl.FileInput{Path: filepath.Dir(path), Overlays: merged}
+			}
+			result, err := mcl.Evaluate(ctx, mcl.EvaluationRequest{Input: evalInput, Parameters: target.Parameters})
 			if result.ProjectRoot != "" {
 				dependencies = append(dependencies, filepath.Join(result.ProjectRoot, "mcl.lock"))
 			}

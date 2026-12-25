@@ -463,7 +463,7 @@ func evaluateModuleASTRuntime(module ModuleAST, state *EvaluationState, entry bo
 				continue
 			}
 			if !entry {
-				return nil, nil, errors.New("imported modules cannot include values")
+				continue
 			}
 			if err := functionContext.compileReferencedFunctions(declaration.Inputs, nodeIndex, state); err != nil {
 				return nil, nil, err
@@ -479,6 +479,9 @@ func evaluateModuleASTRuntime(module ModuleAST, state *EvaluationState, entry bo
 				}
 				if err := evaluateParameterDeclaration(declaration, state); err != nil {
 					return nil, nil, err
+				}
+				if declaration.Exported {
+					exports = append(exports, RuntimeEntry{Key: declaration.Name, Value: state.Environment[declaration.Name]})
 				}
 
 				continue
@@ -558,7 +561,7 @@ func evaluateModuleASTRuntime(module ModuleAST, state *EvaluationState, entry bo
 			}
 		case *EmitStatement:
 			if !entry {
-				return nil, nil, errors.New("imported modules cannot emit values")
+				continue
 			}
 			if declaration.Expression == nil {
 				return nil, nil, sourceDiagnostic(declaration.SourcePath, declaration.Span, errors.New("emit expression is missing"))
@@ -591,7 +594,7 @@ func evaluateModuleASTRuntime(module ModuleAST, state *EvaluationState, entry bo
 			}
 		case *ValidateStatement:
 			if !entry {
-				return nil, nil, sourceDiagnostic(declaration.SourcePath, declaration.Span, errors.New("imported modules cannot validate values"))
+				continue
 			}
 			for _, expression := range []Expr{declaration.RuleExpr, declaration.Expression, declaration.QueryWhere} {
 				if err := functionContext.compileReferencedFunctions(expression, nodeIndex, state); err != nil {

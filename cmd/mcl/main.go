@@ -224,11 +224,15 @@ func newCompletionCommand() *cobra.Command {
 
 func newRenderCommand() *cobra.Command {
 	command := &cobra.Command{
-		Use:   "render <file>",
+		Use:   "render [path]",
 		Short: "Render Kubernetes resources",
-		Long:  "Render one lifecycle phase or operation. --operation and --phase cannot be combined. --operation requires --output-dir.",
-		Args:  exactArgs(1, "render requires one input file"),
+		Long:  "Render one lifecycle phase or operation from a directory (default: .) or an MCL file. --operation and --phase cannot be combined. --operation requires --output-dir.",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
+			target := "."
+			if len(args) == 1 {
+				target = args[0]
+			}
 			phase, _ := command.Flags().GetString("phase")
 			operation, _ := command.Flags().GetString("operation")
 			outputDir, _ := command.Flags().GetString("output-dir")
@@ -239,7 +243,7 @@ func newRenderCommand() *cobra.Command {
 				return err
 			}
 
-			return renderCommand(command.Context(), args[0], phase, operation, outputDir, format, redactSecrets, parameters, command.OutOrStdout(), commandEvaluationOptions(command, allowNondeterministicOutput, sources))
+			return renderCommand(command.Context(), target, phase, operation, outputDir, format, redactSecrets, parameters, command.OutOrStdout(), commandEvaluationOptions(command, allowNondeterministicOutput, sources))
 		},
 	}
 	command.Flags().String("phase", "", "lifecycle phase to render")
@@ -255,17 +259,21 @@ func newRenderCommand() *cobra.Command {
 
 func newCheckCommand() *cobra.Command {
 	command := &cobra.Command{
-		Use:   "check <file>",
+		Use:   "check [path]",
 		Short: "Validate rendered resources",
-		Args:  exactArgs(1, "check requires one input file"),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
+			target := "."
+			if len(args) == 1 {
+				target = args[0]
+			}
 			operation, _ := command.Flags().GetString("operation")
 			parameters, sources, allowNondeterministicOutput, err := commandEvaluationInputs(command)
 			if err != nil {
 				return err
 			}
 
-			return checkCommand(command.Context(), args[0], operation, parameters, commandEvaluationOptions(command, allowNondeterministicOutput, sources))
+			return checkCommand(command.Context(), target, operation, parameters, commandEvaluationOptions(command, allowNondeterministicOutput, sources))
 		},
 	}
 	command.Flags().String("operation", "", "operation to check")
@@ -277,10 +285,14 @@ func newCheckCommand() *cobra.Command {
 
 func newExplainCommand() *cobra.Command {
 	command := &cobra.Command{
-		Use:   "explain <file>",
+		Use:   "explain [path]",
 		Short: "Explain a resource field and its source",
-		Args:  exactArgs(1, "explain requires one input file"),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
+			target := "."
+			if len(args) == 1 {
+				target = args[0]
+			}
 			apiVersion, _ := command.Flags().GetString("api-version")
 			kind, _ := command.Flags().GetString("kind")
 			name, _ := command.Flags().GetString("name")
@@ -293,7 +305,7 @@ func newExplainCommand() *cobra.Command {
 				return err
 			}
 
-			return explainCommand(command.Context(), command.OutOrStdout(), args[0], apiVersion, kind, name, namespace, phase, operation, path, parameters, commandEvaluationOptions(command, allowNondeterministicOutput, sources))
+			return explainCommand(command.Context(), command.OutOrStdout(), target, apiVersion, kind, name, namespace, phase, operation, path, parameters, commandEvaluationOptions(command, allowNondeterministicOutput, sources))
 		},
 	}
 	command.Flags().String("api-version", "", "Kubernetes API version (required)")
@@ -311,9 +323,9 @@ func newExplainCommand() *cobra.Command {
 
 func newDiffCommand() *cobra.Command {
 	command := &cobra.Command{
-		Use:   "diff <before-file> <after-file>",
+		Use:   "diff <before> <after>",
 		Short: "Compare rendered resources",
-		Args:  exactArgs(2, "diff requires before and after input files"),
+		Args:  exactArgs(2, "diff requires before and after paths"),
 		RunE: func(command *cobra.Command, args []string) error {
 			operation, _ := command.Flags().GetString("operation")
 			parameters, sources, allowNondeterministicOutput, err := commandEvaluationInputs(command)
@@ -333,10 +345,12 @@ func newDiffCommand() *cobra.Command {
 
 func newLintCommand() *cobra.Command {
 	command := &cobra.Command{
-		Use:   "lint <file...>",
+		Use:   "lint [path...]",
 		Short: "Report source diagnostics",
-		Args:  minimumArgs(1, "lint requires at least one input file"),
 		RunE: func(command *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				args = []string{"."}
+			}
 			denyWarnings, _ := command.Flags().GetBool("deny-warnings")
 
 			return lintFiles(denyWarnings, args)
@@ -349,14 +363,18 @@ func newLintCommand() *cobra.Command {
 
 func newFormatCommand() *cobra.Command {
 	command := &cobra.Command{
-		Use:   "fmt <file>",
-		Short: "Format an MCL source file",
-		Args:  exactArgs(1, "fmt requires one input file"),
+		Use:   "fmt [path]",
+		Short: "Format MCL source files",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
+			target := "."
+			if len(args) == 1 {
+				target = args[0]
+			}
 			write, _ := command.Flags().GetBool("write")
 			check, _ := command.Flags().GetBool("check")
 
-			return formatSources(args[0], write, check)
+			return formatSources(target, write, check)
 		},
 	}
 	command.Flags().BoolP("write", "w", false, "write formatted source to the input file")
@@ -366,16 +384,16 @@ func newFormatCommand() *cobra.Command {
 	return command
 }
 
-const dependencyInputsHelp = "Directories recursively select main.mcl files. All inputs must share one project root."
+const dependencyInputsHelp = "Directories recursively discover directories containing .mcl files. All inputs must share one project root."
 
 func newUpdateCommand() *cobra.Command {
 	command := &cobra.Command{
-		Use:   "update [file|directory]...",
+		Use:   "update [path...]",
 		Short: "Update external dependencies and lock data",
 		Long:  "Replace mcl.lock with the union of dependencies across all inputs. " + dependencyInputsHelp,
 		RunE: func(command *cobra.Command, args []string) error {
 			if len(args) == 0 {
-				args = []string{"main.mcl"}
+				args = []string{"."}
 			}
 			request, err := commandDependencyRequest(command, args)
 			if err != nil {
@@ -392,11 +410,13 @@ func newUpdateCommand() *cobra.Command {
 
 func newFetchCommand() *cobra.Command {
 	command := &cobra.Command{
-		Use:   "fetch <file|directory>...",
+		Use:   "fetch [path...]",
 		Short: "Fetch dependencies recorded in mcl.lock",
 		Long:  "Fetch only dependencies recorded in mcl.lock. " + dependencyInputsHelp,
-		Args:  minimumArgs(1, "fetch requires at least one file or directory"),
 		RunE: func(command *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				args = []string{"."}
+			}
 			locked, _ := command.Flags().GetBool("locked")
 			if !locked {
 				return errors.New("fetch requires --locked")
@@ -467,16 +487,6 @@ func newVersionCommand() *cobra.Command {
 func exactArgs(count int, message string) cobra.PositionalArgs {
 	return func(_ *cobra.Command, args []string) error {
 		if len(args) != count {
-			return errors.New(message)
-		}
-
-		return nil
-	}
-}
-
-func minimumArgs(count int, message string) cobra.PositionalArgs {
-	return func(_ *cobra.Command, args []string) error {
-		if len(args) < count {
 			return errors.New(message)
 		}
 
@@ -574,9 +584,44 @@ func addKubernetesVersionFlag(command *cobra.Command) {
 	command.Flags().String("kubernetes-version", "", "Kubernetes OpenAPI schema version; omit to use the embedded default")
 }
 
+func expandLintPaths(paths []string) ([]string, error) {
+	expanded := make([]string, 0, len(paths))
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			expanded = append(expanded, p)
+			continue
+		}
+		entries, err := os.ReadDir(p)
+		if err != nil {
+			return nil, err
+		}
+		var dirFiles []string
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".mcl") {
+				continue
+			}
+			dirFiles = append(dirFiles, filepath.Join(p, name))
+		}
+		if len(dirFiles) == 0 {
+			return nil, fmt.Errorf("no .mcl files in %q", p)
+		}
+		expanded = append(expanded, dirFiles...)
+	}
+	return expanded, nil
+}
+
 func lintFiles(denyWarnings bool, paths []string) error {
+	resolved, err := expandLintPaths(paths)
+	if err != nil {
+		return err
+	}
 	var warnings int
-	for _, path := range paths {
+	for _, path := range resolved {
 		source, err := os.ReadFile(path)
 		if err != nil {
 			return err
@@ -605,8 +650,10 @@ func lintCommand(args []string) error {
 		return err
 	}
 	parsedArgs := command.Flags().Args()
-	if err := command.Args(command, parsedArgs); err != nil {
-		return err
+	if command.Args != nil {
+		if err := command.Args(command, parsedArgs); err != nil {
+			return err
+		}
 	}
 
 	return command.RunE(command, parsedArgs)

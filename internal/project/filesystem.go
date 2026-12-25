@@ -46,8 +46,9 @@ func (filesystem *readTrackingFS) Open(name string) (fs.File, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	filesystem.record(name)
+	if info, statErr := file.Stat(); statErr == nil && !info.IsDir() {
+		filesystem.record(name)
+	}
 
 	return file, nil
 }
@@ -187,6 +188,13 @@ func (filesystem *Filesystem) RelativePath(filename string) (string, error) {
 		return "", err
 	}
 	relative, err := filepath.Rel(filesystem.root, absolute)
+	if (err != nil || relative == ".." || filepath.IsAbs(relative) || strings.HasPrefix(relative, ".."+string(filepath.Separator))) && filesystem.osBacked {
+		if resolved, symErr := filepath.EvalSymlinks(absolute); symErr == nil {
+			relative, err = filepath.Rel(filesystem.root, resolved)
+		} else if resolvedDir, dirErr := filepath.EvalSymlinks(filepath.Dir(absolute)); dirErr == nil {
+			relative, err = filepath.Rel(filesystem.root, filepath.Join(resolvedDir, filepath.Base(absolute)))
+		}
+	}
 	if err != nil || relative == ".." || filepath.IsAbs(relative) || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("path %q is outside project root %q", filename, filesystem.root)
 	}
@@ -304,6 +312,77 @@ func (filesystem *Filesystem) ReadLimitedFile(filename string, maximum int64) ([
 	}
 
 	return data, nil
+}
+
+// IsDir reports whether the resolved project path is a directory.
+func (filesystem *Filesystem) IsDir(filename string) (bool, error) {
+	relative, err := filesystem.RelativePath(filename)
+	if err != nil {
+		return false, err
+	}
+	if filesystem.osBacked {
+		resolved, err := safepath.ResolveWithin(filesystem.root, filepath.Join(filesystem.root, filepath.FromSlash(relative)))
+		if err != nil {
+			return false, err
+		}
+		info, err := os.Stat(resolved)
+		if err != nil {
+			return false, err
+		}
+
+		return info.IsDir(), nil
+	}
+	info, err := fs.Stat(filesystem.files, relative)
+	if err != nil {
+		return false, err
+	}
+
+	return info.IsDir(), nil
+}
+
+// ListMCLFiles returns the absolute paths of regular non-hidden .mcl files
+// directly inside dir, merged with any in-memory overlay files in that directory,
+// sorted in lexical order.
+func (filesystem *Filesystem) ListMCLFiles(dir string, overlays map[string]string) ([]string, error) {
+	relative, err := filesystem.RelativePath(dir)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := fs.ReadDir(filesystem.files, relative)
+	if err != nil && (!errors.Is(err, fs.ErrNotExist) || len(overlays) == 0) {
+		return nil, err
+	}
+	seen := make(map[string]struct{})
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".mcl") {
+			continue
+		}
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		full := filepath.Join(filesystem.root, filepath.FromSlash(path.Join(relative, name)))
+		seen[full] = struct{}{}
+	}
+	cleanDir := filepath.Clean(dir)
+	for overlayPath := range overlays {
+		cleanOverlay := filepath.Clean(overlayPath)
+		if filepath.Dir(cleanOverlay) != cleanDir {
+			continue
+		}
+		base := filepath.Base(cleanOverlay)
+		if strings.HasPrefix(base, ".") || !strings.HasSuffix(base, ".mcl") {
+			continue
+		}
+		seen[cleanOverlay] = struct{}{}
+	}
+	result := make([]string, 0, len(seen))
+	for file := range seen {
+		result = append(result, file)
+	}
+	sort.Strings(result)
+
+	return result, nil
 }
 
 func (filesystem *Filesystem) recordReadPath(name string) error {

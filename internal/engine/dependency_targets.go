@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 // Resolve every input before fetching anything: a single lock cannot describe
@@ -91,8 +92,8 @@ func discoverDependencyEntries(ctx context.Context, directory string, paths map[
 		if entry.Name() == projectConfigFileName && filepath.Dir(path) != directory {
 			return fmt.Errorf("nested MCL project %q: update or fetch each project separately", filepath.Dir(path))
 		}
-		if entry.Name() == "main.mcl" && entry.Type().IsRegular() {
-			paths[path] = struct{}{}
+		if !strings.HasPrefix(entry.Name(), ".") && strings.HasSuffix(entry.Name(), ".mcl") && entry.Type().IsRegular() {
+			paths[filepath.Dir(path)] = struct{}{}
 			found = true
 		}
 		return nil
@@ -101,7 +102,7 @@ func discoverDependencyEntries(ctx context.Context, directory string, paths map[
 		return err
 	}
 	if !found {
-		return fmt.Errorf("no main.mcl entrypoints in %q", directory)
+		return fmt.Errorf("no .mcl files in %q", directory)
 	}
 	return nil
 }
