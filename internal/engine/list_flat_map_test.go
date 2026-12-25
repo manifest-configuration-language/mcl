@@ -138,3 +138,65 @@ emit expanded
 		t.Fatalf("Evaluate() error = %v, want a deferred runtime flatMap List diagnostic", err)
 	}
 }
+
+func TestEvaluateEmitEachResolvesDeferredList(t *testing.T) {
+	t.Parallel()
+
+	const source = `let settings = node:
+  name: "example-secret"
+fn buildItems(target: String) -> List<Map<String, Any>>:
+  let first =
+    label: "first"
+    secret: target
+  let second =
+    label: "second"
+    secret: target
+  [first, second]
+emit settings
+emit each buildItems(ref(settings).name)
+`
+	evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "app.mcl"), Source: new(source)}})
+	if err != nil {
+		t.Fatalf("Evaluate() error = %v, want deferred emit each list to expand", err)
+	}
+	if len(evaluated.Bundle.Artifacts) != 3 {
+		t.Fatalf("Evaluate() emitted %d artifacts, want 3", len(evaluated.Bundle.Artifacts))
+	}
+	for index, wantLabel := range []string{"first", "second"} {
+		artifact := evaluated.Bundle.Artifacts[index+1].Value
+		if artifact.Kind == Node && artifact.Base != nil {
+			artifact = *artifact.Base
+		}
+		var gotLabel, gotSecret string
+		for _, entry := range artifact.Map {
+			if entry.Key == "label" {
+				gotLabel = entry.Value.Text
+			}
+			if entry.Key == "secret" {
+				gotSecret = entry.Value.Text
+			}
+		}
+		if gotLabel != wantLabel {
+			t.Errorf("artifact %d label = %q, want %q", index+1, gotLabel, wantLabel)
+		}
+		if gotSecret != "example-secret" {
+			t.Errorf("artifact %d secret = %q, want %q", index+1, gotSecret, "example-secret")
+		}
+	}
+}
+
+func TestEvaluateEmitEachRejectsDeferredNonList(t *testing.T) {
+	t.Parallel()
+
+	const source = `let settings = node:
+  name: "example-secret"
+fn notAList(target: String) -> String:
+  target
+emit settings
+emit each notAList(ref(settings).name)
+`
+	_, err := Evaluate(t.Context(), EvaluationRequest{Input: FileInput{Path: filepath.Join(t.TempDir(), "app.mcl"), Source: new(source)}})
+	if err == nil || !strings.Contains(err.Error(), "emit each expects a List") {
+		t.Fatalf("Evaluate() error = %v, want error containing %q", err, "emit each expects a List")
+	}
+}

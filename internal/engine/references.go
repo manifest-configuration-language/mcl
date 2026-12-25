@@ -250,9 +250,14 @@ func resolveRuntimeBundle(bundle *RuntimeBundle, state *EvaluationState) error {
 
 		return nil
 	}
+	hasExpandedEach := false
 	for artifactIndex := range bundle.Artifacts {
 		if err := resolveOccurrence(&bundle.Artifacts[artifactIndex].Value, index.roots[artifactIndex]); err != nil {
 			return fmt.Errorf("emitted value %d: %w", artifactIndex+1, err)
+		}
+		if bundle.Artifacts[artifactIndex].expandEach {
+			hasExpandedEach = true
+			continue
 		}
 		if err := rejectRuntimeRuleValues(bundle.Artifacts[artifactIndex].Value); err != nil {
 			return fmt.Errorf("emitted value %d: %w", artifactIndex+1, err)
@@ -260,6 +265,37 @@ func resolveRuntimeBundle(bundle *RuntimeBundle, state *EvaluationState) error {
 		if _, err := runtimeValueToYAMLNode(bundle.Artifacts[artifactIndex].Value); err != nil {
 			return fmt.Errorf("emitted value %d: %w", artifactIndex+1, err)
 		}
+	}
+	if hasExpandedEach {
+		expanded := RuntimeBundle{}
+		for artifactIndex := range bundle.Artifacts {
+			artifact := bundle.Artifacts[artifactIndex]
+			if !artifact.expandEach {
+				expanded.Artifacts = append(expanded.Artifacts, artifact)
+				continue
+			}
+			if artifact.Value.Kind() != List && artifact.Value.Kind() != AdapterBundle {
+				return sourceDiagnostic(artifact.sourcePath, artifact.sourceSpan, errors.New("emit each expects a List"))
+			}
+			start := len(expanded.Artifacts)
+			for _, item := range artifact.Value.List {
+				if err := appendRuntimeBundleValue(&expanded, item); err != nil {
+					return sourceDiagnostic(artifact.sourcePath, artifact.sourceSpan, err)
+				}
+			}
+			for expandedIndex := start; expandedIndex < len(expanded.Artifacts); expandedIndex++ {
+				if err := resolve(&expanded.Artifacts[expandedIndex].Value); err != nil {
+					return fmt.Errorf("emitted value %d: %w", expandedIndex+1, err)
+				}
+				if err := rejectRuntimeRuleValues(expanded.Artifacts[expandedIndex].Value); err != nil {
+					return fmt.Errorf("emitted value %d: %w", expandedIndex+1, err)
+				}
+				if _, err := runtimeValueToYAMLNode(expanded.Artifacts[expandedIndex].Value); err != nil {
+					return fmt.Errorf("emitted value %d: %w", expandedIndex+1, err)
+				}
+			}
+		}
+		bundle.Artifacts = expanded.Artifacts
 	}
 	for index := range bundle.PendingChecks {
 		check := &bundle.PendingChecks[index]

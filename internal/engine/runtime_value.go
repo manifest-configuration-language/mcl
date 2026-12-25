@@ -758,8 +758,11 @@ type RuntimeBundle struct {
 }
 
 type RuntimeArtifact struct {
-	Value     RuntimeValue
-	Lifecycle Lifecycle
+	Value      RuntimeValue
+	Lifecycle  Lifecycle
+	expandEach bool
+	sourcePath string
+	sourceSpan SourceSpan
 }
 
 type RuntimeTypeCheck struct {

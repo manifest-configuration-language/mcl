@@ -581,6 +581,19 @@ func evaluateModuleASTRuntime(module ModuleAST, state *EvaluationState, entry bo
 				return nil, nil, err
 			}
 			if declaration.Each {
+				// Defer list validation and expansion until resolveRuntimeBundle when the
+				// emit each expression holds a deferred continuation (for example,
+				// helm.render whose values reference another resource via ref()).
+				if value.IsDeferred() {
+					bundle.Artifacts = append(bundle.Artifacts, RuntimeArtifact{
+						Value:      value,
+						Lifecycle:  Lifecycle{Events: []string{phaseMain}},
+						expandEach: true,
+						sourcePath: declaration.SourcePath,
+						sourceSpan: declaration.Expression.ExprSpan(),
+					})
+					continue
+				}
 				if value.Kind() != List && value.Kind() != AdapterBundle {
 					return nil, nil, sourceDiagnostic(declaration.SourcePath, declaration.Expression.ExprSpan(), errors.New("emit each expects a List"))
 				}
