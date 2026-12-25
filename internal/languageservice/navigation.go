@@ -84,6 +84,127 @@ func DefinitionForSnapshot(snapshot *ProjectSemanticSnapshot, path string, posit
 	return &Definition{Path: resolved.path, Range: SourceRangeAt(resolved.source, resolved.Span)}
 }
 
+// TypeDefinitionForSnapshot jumps to the user-defined type declaration referenced by
+// a function return type, parameter/variable annotation, or inferred binding type.
+func TypeDefinitionForSnapshot(snapshot *ProjectSemanticSnapshot, path string, position Position) *Definition {
+	params, ok := navigationParamsForSnapshot(snapshot, path, position)
+	if !ok {
+		return nil
+	}
+	resolved, ok := navigationTarget(params, snapshot)
+	if !ok {
+		return nil
+	}
+	targetModule, hasModule := snapshot.Module(resolved.path)
+	if !hasModule {
+		return nil
+	}
+	var candidateNames []string
+	switch declaration := resolved.node.(type) {
+	case *syntax.FunctionDeclaration:
+		if declaration.Function != nil && declaration.Function.ReturnType != nil {
+			collectTypeExprNames(*declaration.Function.ReturnType, &candidateNames)
+		}
+	case *syntax.LetDeclaration:
+		if declaration.Annotation != nil {
+			collectTypeExprNames(*declaration.Annotation, &candidateNames)
+		} else if _, names, inferred := engine.InferredBindingType(targetModule, declaration.Name, declaration.NameSpan.Start); inferred {
+			candidateNames = append(candidateNames, names...)
+		}
+	case *syntax.TypeDeclaration:
+		if declaration.TypeSpec != nil {
+			collectTypeExprNames(*declaration.TypeSpec, &candidateNames)
+		}
+		if len(candidateNames) == 0 {
+			return &Definition{Path: resolved.path, Range: SourceRangeAt(resolved.source, resolved.Span)}
+		}
+	default:
+		if resolved.Span.Start >= 0 && resolved.Span.End <= len(resolved.source) && resolved.Span.Start < resolved.Span.End {
+			name := resolved.source[resolved.Span.Start:resolved.Span.End]
+			if _, names, inferred := engine.InferredBindingType(targetModule, name, resolved.Span.Start); inferred {
+				candidateNames = append(candidateNames, names...)
+			}
+		}
+	}
+	for _, typeName := range candidateNames {
+		if def := resolveNamedTypeDefinition(snapshot, resolved.path, targetModule, typeName); def != nil {
+			return def
+		}
+	}
+	return nil
+}
+
+func collectTypeExprNames(expr syntax.TypeExpr, out *[]string) {
+	if expr.Name != "" && !isBuiltinTypeName(expr.Name) {
+		*out = append(*out, expr.Name)
+	}
+	if expr.Element != nil {
+		collectTypeExprNames(*expr.Element, out)
+	}
+	for _, arg := range expr.Arguments {
+		collectTypeExprNames(arg, out)
+	}
+	for _, opt := range expr.Options {
+		collectTypeExprNames(opt, out)
+	}
+}
+
+func isBuiltinTypeName(name string) bool {
+	switch name {
+	case "String", "Int", "Float", "Bool", "Null", "Any", "List", "Map", "Option", "Node":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveNamedTypeDefinition(snapshot *ProjectSemanticSnapshot, modulePath string, module syntax.ModuleAST, typeName string) *Definition {
+	if alias, member, qualified := strings.Cut(typeName, "."); qualified {
+		imp := findUniqueImport(module, alias)
+		if imp == nil || strings.HasPrefix(imp.ModulePath, "std:") {
+			return nil
+		}
+		targetPath, ok := snapshot.ResolveImport(modulePath, imp.ModulePath)
+		if !ok {
+			return nil
+		}
+		targetSource, exists := snapshot.Source(targetPath)
+		if !exists {
+			return nil
+		}
+		targetModule, exists := snapshot.Module(targetPath)
+		if !exists {
+			return nil
+		}
+		idx := TopLevelTypeDefinition(targetModule, member)
+		if idx < 0 {
+			return nil
+		}
+		decl := targetModule.Nodes[idx]
+		if !ASTDeclarationExported(decl) {
+			return nil
+		}
+		_, _, span, ok := ASTDeclarationInfo(decl)
+		if !ok {
+			return nil
+		}
+		return &Definition{Path: targetPath, Range: SourceRangeAt(targetSource, span)}
+	}
+	idx := TopLevelTypeDefinition(module, typeName)
+	if idx < 0 {
+		return nil
+	}
+	source, exists := snapshot.Source(modulePath)
+	if !exists {
+		return nil
+	}
+	_, _, span, ok := ASTDeclarationInfo(module.Nodes[idx])
+	if !ok {
+		return nil
+	}
+	return &Definition{Path: modulePath, Range: SourceRangeAt(source, span)}
+}
+
 // HoverForProjectFS returns syntax-level declaration information from the in-memory project.
 func HoverForProjectFS(params NavigationParams, projectFiles fs.FS) *Hover {
 	snapshot, _, ok := projectSourceSnapshot(params, projectFiles)
@@ -107,10 +228,29 @@ func HoverForSnapshot(snapshot *ProjectSemanticSnapshot, path string, position P
 	documentation := ""
 	if resolved.node != nil {
 		contents = DeclarationHover(resolved.node, resolved.source)
+		if decl, isLet := resolved.node.(*syntax.LetDeclaration); isLet && decl.Annotation == nil {
+			if targetModule, ok := snapshot.Module(resolved.path); ok {
+				if inferred, _, hasType := engine.InferredBindingType(targetModule, decl.Name, decl.NameSpan.Start); hasType {
+					contents += ": " + inferred
+				}
+			}
+		}
 		documentation = LeadingDocComment(resolved.source, resolved.node)
 	} else if resolved.Span.Start >= 0 && resolved.Span.End <= len(resolved.source) && resolved.Span.Start < resolved.Span.End {
 		name := resolved.source[resolved.Span.Start:resolved.Span.End]
 		contents = "local " + name
+		if targetModule, ok := snapshot.Module(resolved.path); ok {
+			if inferred, _, hasType := engine.InferredBindingType(targetModule, name, resolved.Span.Start); hasType {
+				contents += ": " + inferred
+			} else if curModule, ok := snapshot.Module(path); ok {
+				if offset, err := sourceindex.New(params.Source).OffsetAt(sourceindex.Position{Line: position.Line, Character: position.Character}); err == nil {
+					ref := &syntax.ReferenceExpr{ExprBase: syntax.ExprBase{Span: syntax.SourceSpan{Start: offset, End: offset + len(name)}}, Name: name}
+					if inferred, _, hasType := engine.ReferenceType(curModule, ref); hasType {
+						contents += ": " + inferred
+					}
+				}
+			}
+		}
 	}
 	if contents == "" {
 		return nil

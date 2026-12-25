@@ -9,6 +9,54 @@ import (
 	"go.lsp.dev/uri"
 )
 
+func (s *server) TypeDefinition(ctx context.Context, params *protocol.TypeDefinitionParams) (protocol.DefinitionResult, error) {
+	if ctx.Err() != nil {
+		return nil, protocol.ErrRequestCancelled
+	}
+	if params == nil {
+		return nil, nil
+	}
+	state := s.snapshotForRequest(ctx)
+	key := string(params.TextDocument.URI)
+	doc, ok := state.documents[key]
+	if !ok || doc.SyncLost {
+		return nil, nil
+	}
+	path := documentPath(key)
+	if canonical, found := canonicalSourcePath(path); found {
+		path = canonical
+	}
+	snapshot, err := state.semanticSnapshotForDocument(ctx, path, doc.Text)
+	if ctx.Err() != nil {
+		return nil, protocol.ErrRequestCancelled
+	}
+	if err != nil {
+		return nil, nil
+	}
+	definition := languageservice.TypeDefinitionForSnapshot(snapshot, path, languageservice.Position{
+		Line: int(params.Position.Line), Character: int(params.Position.Character),
+	})
+	if !s.documentSnapshotIsCurrent(state) {
+		return nil, protocol.ErrContentModified
+	}
+	if definition == nil {
+		return nil, nil
+	}
+	start, startOK := lspPosition(definition.Range.Start)
+	end, endOK := lspPosition(definition.Range.End)
+	if !startOK || !endOK {
+		return nil, nil
+	}
+	targetURI := uri.URI(filePathToURI(definition.Path))
+	if openURI, _, open := state.openDocumentForPath(definition.Path); open {
+		targetURI = uri.URI(openURI)
+	}
+	return &protocol.Location{
+		URI:   targetURI,
+		Range: protocol.Range{Start: start, End: end},
+	}, nil
+}
+
 func (s *server) DocumentLink(ctx context.Context, params *protocol.DocumentLinkParams) ([]protocol.DocumentLink, error) {
 	if ctx.Err() != nil {
 		return nil, protocol.ErrRequestCancelled

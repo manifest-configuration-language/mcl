@@ -41,8 +41,8 @@ func TestSnapshotDefinitionAndHoverUseCachedProjectState(t *testing.T) {
 		t.Fatalf("DefinitionForSnapshot() = %+v, want main.mcl definition", definition)
 	}
 	hover := HoverForSnapshot(snapshot, "main.mcl", position)
-	if hover == nil || hover.Contents != "let value" {
-		t.Fatalf("HoverForSnapshot() = %+v, want let value hover", hover)
+	if hover == nil || hover.Contents != "let value: Int" {
+		t.Fatalf("HoverForSnapshot() = %+v, want let value: Int hover", hover)
 	}
 }
 
@@ -149,5 +149,37 @@ func TestStandardLibraryHoverAndSignatureShowParameterAndReturnTypes(t *testing.
 	sig := SignatureAt(NavigationParams{Entrypoint: "main.mcl", Source: source, Line: 4, Character: 20}, snapshot, true)
 	if sig == nil || sig.Label != wantMap || sig.Documentation == "" {
 		t.Fatalf("SignatureAt(lists.map) = %+v, want %q with documentation", sig, wantMap)
+	}
+}
+
+func TestTypeDefinitionAndInferredLocalHover(t *testing.T) {
+	t.Parallel()
+
+	const typesSource = "export type Service = { name: String }\n"
+	const mainSource = "import \"./types.mcl\" as types\n\nfn make(name: String) -> List<types.Service>:\n  let entry: types.Service = { name: name }\n  let count = 1\n  [entry]\n\nlet result = make(\"api\")\nlet total = 42\n"
+	snapshot, err := NewProjectSemanticSnapshotFromSources(map[string]string{
+		"main.mcl":  mainSource,
+		"types.mcl": typesSource,
+	})
+	if err != nil {
+		t.Fatalf("NewProjectSemanticSnapshotFromSources() error = %v", err)
+	}
+
+	// 関数の戻り値型 List<types.Service> の types.Service 定義へジャンプ
+	fnTypeDef := TypeDefinitionForSnapshot(snapshot, "main.mcl", Position{Line: 7, Character: 14})
+	if fnTypeDef == nil || fnTypeDef.Path != "types.mcl" || fnTypeDef.Range.Start.Line != 0 {
+		t.Fatalf("TypeDefinitionForSnapshot(make) = %+v, want types.mcl line 0", fnTypeDef)
+	}
+
+	// 型注釈のない let total = 42 のホバーで推論型 Int を表示
+	totalHover := HoverForSnapshot(snapshot, "main.mcl", Position{Line: 8, Character: 5})
+	if totalHover == nil || totalHover.Contents != "let total: Int" {
+		t.Fatalf("HoverForSnapshot(total) = %+v, want %q", totalHover, "let total: Int")
+	}
+
+	// 関数引数のホバーで String を表示
+	paramHover := HoverForSnapshot(snapshot, "main.mcl", Position{Line: 3, Character: 38})
+	if paramHover == nil || paramHover.Contents != "local name: String" {
+		t.Fatalf("HoverForSnapshot(name) = %+v, want %q", paramHover, "local name: String")
 	}
 }

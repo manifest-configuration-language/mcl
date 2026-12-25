@@ -390,6 +390,7 @@ func (s *server) initializeLocked(params *protocol.InitializeParams) *protocol.I
 			CodeActionProvider:         protocol.Boolean(true),
 			DocumentFormattingProvider: protocol.Boolean(true),
 			DefinitionProvider:         protocol.Boolean(true),
+			TypeDefinitionProvider:     protocol.Boolean(true),
 			DocumentLinkProvider:       &protocol.DocumentLinkOptions{ResolveProvider: new(false)},
 			DocumentSymbolProvider:     protocol.Boolean(true),
 			ReferencesProvider:         protocol.Boolean(true),
