@@ -237,9 +237,6 @@ func parseASTWithLexedTokens(source string, tokens []sourceToken) (module Module
 			continue
 		}
 		if keyword == "validate" && !header.exported {
-			if phase < 2 && !hasInclude(module) {
-				return ModuleAST{}, fmt.Errorf("line %d: validate statements must follow emit statements", lineToken.lineNumber)
-			}
 			validation, err := parser.validation(lineToken, lineTokens)
 			if err != nil {
 				return ModuleAST{}, fmt.Errorf("line %d: %w", lineToken.lineNumber, err)
@@ -250,7 +247,7 @@ func parseASTWithLexedTokens(source string, tokens []sourceToken) (module Module
 			continue
 		}
 		if hasHeader && header.exported {
-			return ModuleAST{}, fmt.Errorf("line %d: export can only be used with let, fn, rule, or type", lineToken.lineNumber)
+			return ModuleAST{}, fmt.Errorf("line %d: export can only be used with let, param, fn, rule, or type", lineToken.lineNumber)
 		}
 
 		return ModuleAST{}, fmt.Errorf("line %d: expected let or emit", lineToken.lineNumber)

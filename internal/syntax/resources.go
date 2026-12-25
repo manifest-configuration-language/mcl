@@ -46,15 +46,6 @@ func (p *Parser) resource(span SourceSpan, indent, line int) (parsedValue, error
 	return parsedValue{Expression: &NodeExpr{ExprBase: ExprBase{Span: span}, Resource: gvk, Body: fields}}, nil
 }
 
-func hasInclude(module ModuleAST) bool {
-	for _, decl := range module.Nodes {
-		if imp, ok := decl.(*ImportDeclaration); ok && imp.Include {
-			return true
-		}
-	}
-	return false
-}
-
 func (p *Parser) include(line sourceToken, tokens []sourceToken) (*ImportDeclaration, error) {
 	if len(tokens) == 0 || tokens[0].lexeme.kind != sourceLexemeLiteral {
 		return nil, errors.New("include requires a literal local module path")

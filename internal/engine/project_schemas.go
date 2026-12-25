@@ -251,7 +251,27 @@ func (c *projectConfig) coldSchemas(ctx context.Context, p *pendingEvaluation, r
 	}
 	// Never execute an arbitrary path from a lock file. A provider must still be
 	// declared with the same variant, group and parameters in this checkout.
-	target := preparedEvaluationTarget{root: loader.root, entry: filepath.Join(loader.root, filepath.FromSlash(r.Provider)), files: loader.files, overlays: loader.overlays, options: EvaluationOptions{KubernetesVersion: loader.kubernetesVersion}}
+	providerPath := loader.root
+	if r.Provider != "." {
+		providerPath = filepath.Join(loader.root, filepath.FromSlash(r.Provider))
+	}
+	isDir, err := loader.files.isDir(providerPath)
+	if err != nil {
+		return nil, fmt.Errorf("resolve schema provider %q: %w", r.Provider, err)
+	}
+	target := preparedEvaluationTarget{root: loader.root, entry: providerPath, isDir: isDir, files: loader.files, overlays: loader.overlays, options: EvaluationOptions{KubernetesVersion: loader.kubernetesVersion}}
+	if isDir {
+		entryFiles, err := loader.files.listMCLFiles(providerPath, loader.overlays)
+		if err != nil {
+			return nil, fmt.Errorf("resolve schema provider %q: %w", r.Provider, err)
+		}
+		if len(entryFiles) == 0 {
+			return nil, fmt.Errorf("schema provider %q contains no .mcl files", r.Provider)
+		}
+		target.entryFiles = entryFiles
+	} else {
+		target.entryFiles = []string{providerPath}
+	}
 	e, err := c.target(target, r.Parameters)
 	if err != nil {
 		return nil, err

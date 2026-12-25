@@ -36,7 +36,7 @@ func compareProjectSchema(a, b ProjectSchema) int {
 
 func validateSchemaIndex(index []ProjectSchema) error {
 	for i, s := range index {
-		if (s.ChartDigest != "" && !contentutil.IsSHA256(s.ChartDigest)) || !fs.ValidPath(s.Provider) || strings.ContainsAny(s.Provider, ":\\") || !strings.HasSuffix(s.Provider, ".mcl") || !contentutil.IsSHA256(s.SHA256) || !strings.Contains(s.APIVersion, "/") || s.Kind == "" || s.Plural == "" || (s.Scope != "Namespaced" && s.Scope != "Cluster") || (s.Group != "steady" && s.Group != "bootstrap") {
+		if (s.ChartDigest != "" && !contentutil.IsSHA256(s.ChartDigest)) || !fs.ValidPath(s.Provider) || strings.ContainsAny(s.Provider, ":\\") || !contentutil.IsSHA256(s.SHA256) || !strings.Contains(s.APIVersion, "/") || s.Kind == "" || s.Plural == "" || (s.Scope != "Namespaced" && s.Scope != "Cluster") || (s.Group != "steady" && s.Group != "bootstrap") {
 			return fmt.Errorf("invalid project schema for %s %s", s.APIVersion, s.Kind)
 		}
 		if i > 0 && compareProjectSchema(index[i-1], s) >= 0 {
