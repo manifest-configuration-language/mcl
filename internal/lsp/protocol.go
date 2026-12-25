@@ -390,8 +390,10 @@ func (s *server) initializeLocked(params *protocol.InitializeParams) *protocol.I
 			CodeActionProvider:         protocol.Boolean(true),
 			DocumentFormattingProvider: protocol.Boolean(true),
 			DefinitionProvider:         protocol.Boolean(true),
+			DocumentLinkProvider:       &protocol.DocumentLinkOptions{ResolveProvider: new(false)},
+			DocumentSymbolProvider:     protocol.Boolean(true),
 			ReferencesProvider:         protocol.Boolean(true),
-			RenameProvider:             protocol.Boolean(true),
+			RenameProvider:             &protocol.RenameOptions{PrepareProvider: new(true)},
 			Workspace: &protocol.WorkspaceOptions{WorkspaceFolders: &protocol.WorkspaceFoldersServerCapabilities{
 				Supported:           new(true),
 				ChangeNotifications: protocol.Boolean(true),

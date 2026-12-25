@@ -123,7 +123,16 @@ func referenceTargetAtWithSnapshot(ctx context.Context, path, source string, pos
 		if ctx.Err() != nil {
 			return ReferenceTarget{}, false
 		}
-		if !spanContains(reference.Span, offset) || index.LocalAt(reference.Alias, reference.Span.Start).Found {
+		if index.LocalAt(reference.Alias, reference.Span.Start).Found {
+			continue
+		}
+		if aliasSpan, ok := qualifiedAliasSpan(source, reference.Alias, reference.Span); ok && spanContains(aliasSpan, offset) {
+			if declaration := findUniqueImport(index.Module, reference.Alias); declaration != nil {
+				return ReferenceTarget{Path: path, Name: reference.Alias, Declaration: declaration.NameSpan, ImportAlias: true}, true
+			}
+			continue
+		}
+		if !spanContains(reference.Span, offset) {
 			continue
 		}
 		for _, node := range index.Module.Nodes {

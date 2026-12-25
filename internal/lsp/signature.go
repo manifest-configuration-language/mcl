@@ -135,5 +135,9 @@ func (s *server) Hover(ctx context.Context, params *protocol.HoverParams) (*prot
 	if result == nil {
 		return nil, nil
 	}
-	return &protocol.Hover{Contents: &protocol.MarkupContent{Kind: protocol.MarkupKindPlainText, Value: result.Contents}}, nil
+	value := "```mcl\n" + result.Contents + "\n```"
+	if result.Documentation != "" {
+		value += "\n\n" + result.Documentation
+	}
+	return &protocol.Hover{Contents: &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: value}}, nil
 }

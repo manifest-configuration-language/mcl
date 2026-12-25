@@ -34,8 +34,25 @@ type Definition struct {
 // Hover contains declaration information that is present in source syntax.
 type Hover struct {
 	Contents        string                        `json:"contents"`
+	Documentation   string                        `json:"documentation,omitempty"`
 	Range           SourceRange                   `json:"range"`
 	StandardLibrary *StandardLibraryFunctionHover `json:"standardLibrary,omitempty"`
+}
+
+// DocumentLink identifies a clickable module path reference inside an MCL source file.
+type DocumentLink struct {
+	Range   SourceRange `json:"range"`
+	Path    string      `json:"path"`
+	Tooltip string      `json:"tooltip,omitempty"`
+}
+
+// DocumentSymbol describes a top-level declaration for editor outlines and breadcrumbs.
+type DocumentSymbol struct {
+	Name           string      `json:"name"`
+	Detail         string      `json:"detail,omitempty"`
+	Kind           int         `json:"kind"`
+	Range          SourceRange `json:"range"`
+	SelectionRange SourceRange `json:"selectionRange"`
 }
 
 // StandardLibraryFunctionHover identifies a standard-library function without parsing its display text.
@@ -87,8 +104,10 @@ func HoverForSnapshot(snapshot *ProjectSemanticSnapshot, path string, position P
 		return standardLibraryHover(params, snapshot)
 	}
 	contents := ""
+	documentation := ""
 	if resolved.node != nil {
 		contents = DeclarationHover(resolved.node, resolved.source)
+		documentation = LeadingDocComment(resolved.source, resolved.node)
 	} else if resolved.Span.Start >= 0 && resolved.Span.End <= len(resolved.source) && resolved.Span.Start < resolved.Span.End {
 		name := resolved.source[resolved.Span.Start:resolved.Span.End]
 		contents = "local " + name
@@ -97,7 +116,7 @@ func HoverForSnapshot(snapshot *ProjectSemanticSnapshot, path string, position P
 		return nil
 	}
 
-	return &Hover{Contents: contents, Range: SourceRangeAt(resolved.source, resolved.Span)}
+	return &Hover{Contents: contents, Documentation: documentation, Range: SourceRangeAt(resolved.source, resolved.Span)}
 }
 
 func navigationParamsForSnapshot(snapshot *ProjectSemanticSnapshot, path string, position Position) (NavigationParams, bool) {
@@ -141,7 +160,8 @@ func standardLibraryHover(params NavigationParams, snapshot *ProjectSemanticSnap
 			}
 
 			return &Hover{
-				Contents:        standardLibrarySignature(reference.Alias+"."+function.Name, function) + "\n" + function.Documentation,
+				Contents:        standardLibrarySignature(reference.Alias+"."+function.Name, function),
+				Documentation:   function.Documentation,
 				Range:           SourceRangeAt(params.Source, reference.Span),
 				StandardLibrary: &StandardLibraryFunctionHover{Module: declaration.ModulePath, Name: function.Name},
 			}
@@ -161,7 +181,8 @@ func standardLibraryHover(params NavigationParams, snapshot *ProjectSemanticSnap
 		}
 
 		return &Hover{
-			Contents:        standardLibrarySignature(function.Name, function) + "\n" + function.Documentation,
+			Contents:        standardLibrarySignature(function.Name, function),
+			Documentation:   function.Documentation,
 			Range:           SourceRangeAt(params.Source, reference.Span),
 			StandardLibrary: &StandardLibraryFunctionHover{Module: "", Name: function.Name},
 		}
@@ -197,6 +218,9 @@ func navigationTarget(params NavigationParams, snapshot *ProjectSemanticSnapshot
 	offset, err := sourceindex.New(params.Source).OffsetAt(position)
 	if err != nil {
 		return navigationResult{}, false
+	}
+	if target, ok := importPathTarget(index, params.Entrypoint, offset, snapshot); ok {
+		return target, true
 	}
 	if target, ok := includeTarget(index, params.Entrypoint, offset, snapshot); ok {
 		return target, true
@@ -266,7 +290,21 @@ func navigationTarget(params NavigationParams, snapshot *ProjectSemanticSnapshot
 func importedNavigationTarget(params NavigationParams, snapshot *ProjectSemanticSnapshot, index *SemanticIndex, offset int) (navigationResult, bool) {
 	references := append(append([]QualifiedReference(nil), index.Qualified...), index.QualifiedType...)
 	for _, reference := range references {
-		if !spanContains(reference.Span, offset) || index.LocalAt(reference.Alias, reference.Span.Start).Found {
+		if index.LocalAt(reference.Alias, reference.Span.Start).Found {
+			continue
+		}
+		if aliasSpan, ok := qualifiedAliasSpan(params.Source, reference.Alias, reference.Span); ok && spanContains(aliasSpan, offset) {
+			if declaration := findUniqueImport(index.Module, reference.Alias); declaration != nil {
+				return navigationResult{
+					path:   params.Entrypoint,
+					source: params.Source,
+					Span:   declaration.NameSpan,
+					node:   declaration,
+				}, true
+			}
+			continue
+		}
+		if !spanContains(reference.Span, offset) {
 			continue
 		}
 		for _, node := range index.Module.Nodes {
@@ -305,6 +343,209 @@ func importedNavigationTarget(params NavigationParams, snapshot *ProjectSemantic
 	}
 
 	return navigationResult{}, false
+}
+
+func findUniqueImport(module syntax.ModuleAST, alias string) *syntax.ImportDeclaration {
+	var found *syntax.ImportDeclaration
+	for _, node := range module.Nodes {
+		declaration, ok := node.(*syntax.ImportDeclaration)
+		if !ok || declaration.Name != alias {
+			continue
+		}
+		if found != nil {
+			return nil
+		}
+		found = declaration
+	}
+	return found
+}
+
+func importPathTarget(index *SemanticIndex, entrypoint string, offset int, snapshot *ProjectSemanticSnapshot) (navigationResult, bool) {
+	for _, node := range index.Module.Nodes {
+		declaration, ok := node.(*syntax.ImportDeclaration)
+		if !ok || declaration.Text || strings.HasPrefix(declaration.ModulePath, "std:") {
+			continue
+		}
+		if !spanContains(declaration.ModulePathSpan, offset) {
+			continue
+		}
+		target, ok := snapshot.ResolveImport(entrypoint, declaration.ModulePath)
+		if !ok {
+			continue
+		}
+		source, exists := snapshot.Source(target)
+		if !exists {
+			continue
+		}
+		return navigationResult{path: target, source: source}, true
+	}
+	return navigationResult{}, false
+}
+
+// DocumentLinksForSnapshot returns clickable links for resolved import and include paths.
+func DocumentLinksForSnapshot(snapshot *ProjectSemanticSnapshot, path string) []DocumentLink {
+	if snapshot == nil || path == "" {
+		return nil
+	}
+	source, exists := snapshot.Source(path)
+	if !exists {
+		return nil
+	}
+	module, exists := snapshot.Module(path)
+	if !exists {
+		return nil
+	}
+	var links []DocumentLink
+	for _, node := range module.Nodes {
+		declaration, ok := node.(*syntax.ImportDeclaration)
+		if !ok || declaration.Text || strings.HasPrefix(declaration.ModulePath, "std:") {
+			continue
+		}
+		span := unquotedSpan(source, declaration.ModulePathSpan)
+		if span.End <= span.Start {
+			continue
+		}
+		target, resolved := snapshot.ResolveImport(path, declaration.ModulePath)
+		if !resolved {
+			continue
+		}
+		links = append(links, DocumentLink{
+			Range:   SourceRangeAt(source, span),
+			Path:    target,
+			Tooltip: declaration.ModulePath,
+		})
+	}
+	return links
+}
+
+func unquotedSpan(source string, span syntax.SourceSpan) syntax.SourceSpan {
+	if span.Start < 0 || span.End > len(source) || span.End <= span.Start {
+		return span
+	}
+	if span.End-span.Start >= 2 && source[span.Start] == '"' && source[span.End-1] == '"' {
+		return syntax.SourceSpan{Start: span.Start + 1, End: span.End - 1}
+	}
+	return span
+}
+
+// DocumentSymbolsForSnapshot returns top-level declarations for editor outlines.
+func DocumentSymbolsForSnapshot(snapshot *ProjectSemanticSnapshot, path string) []DocumentSymbol {
+	if snapshot == nil || path == "" {
+		return nil
+	}
+	source, exists := snapshot.Source(path)
+	if !exists {
+		return nil
+	}
+	module, exists := snapshot.Module(path)
+	if !exists {
+		return nil
+	}
+	const (
+		symbolKindModule   = 2
+		symbolKindFunction = 12
+		symbolKindVariable = 13
+		symbolKindConstant = 14
+		symbolKindStruct   = 23
+		symbolKindEvent    = 24
+	)
+	symbols := make([]DocumentSymbol, 0, len(module.Nodes))
+	for _, node := range module.Nodes {
+		name, _, nameSpan, ok := ASTDeclarationInfo(node)
+		if !ok || strings.TrimSpace(name) == "" || nameSpan.End <= nameSpan.Start {
+			continue
+		}
+		fullSpan := astNodeSpan(node)
+		if fullSpan.End <= fullSpan.Start || fullSpan.Start > nameSpan.Start || fullSpan.End < nameSpan.End {
+			fullSpan = nameSpan
+		}
+		kind := symbolKindVariable
+		detail := ""
+		switch declaration := node.(type) {
+		case *syntax.ImportDeclaration:
+			kind = symbolKindModule
+			detail = declaration.ModulePath
+		case *syntax.TypeDeclaration:
+			kind = symbolKindStruct
+			detail = TypeText(source, declaration.TypeSpec)
+		case *syntax.LetDeclaration:
+			if declaration.Parameter {
+				kind = symbolKindConstant
+			}
+			if declaration.Annotation != nil {
+				detail = TypeText(source, declaration.Annotation)
+			}
+		case *syntax.FunctionDeclaration:
+			kind = symbolKindFunction
+			detail = DeclarationHover(declaration, source)
+		case *syntax.RuleDeclaration:
+			kind = symbolKindEvent
+			detail = DeclarationHover(declaration, source)
+		}
+		symbols = append(symbols, DocumentSymbol{
+			Name:           name,
+			Detail:         detail,
+			Kind:           kind,
+			Range:          SourceRangeAt(source, fullSpan),
+			SelectionRange: SourceRangeAt(source, nameSpan),
+		})
+	}
+	return symbols
+}
+
+// LeadingDocComment extracts contiguous `#` comment lines directly above a declaration.
+func LeadingDocComment(source string, node syntax.ASTNode) string {
+	if node == nil {
+		return ""
+	}
+	span := astNodeSpan(node)
+	if span.Start < 0 || span.Start > len(source) {
+		return ""
+	}
+	lineStart := strings.LastIndexByte(source[:span.Start], '\n') + 1
+	if lineStart <= 0 {
+		return ""
+	}
+	var collected []string
+	cursor := lineStart - 1
+	for cursor >= 0 {
+		prevStart := strings.LastIndexByte(source[:cursor], '\n') + 1
+		line := strings.TrimSpace(source[prevStart:cursor])
+		if !strings.HasPrefix(line, "#") {
+			break
+		}
+		text := strings.TrimPrefix(line, "#")
+		text = strings.TrimPrefix(text, " ")
+		collected = append(collected, text)
+		if prevStart == 0 {
+			break
+		}
+		cursor = prevStart - 1
+	}
+	if len(collected) == 0 {
+		return ""
+	}
+	for i, j := 0, len(collected)-1; i < j; i, j = i+1, j-1 {
+		collected[i], collected[j] = collected[j], collected[i]
+	}
+	return strings.TrimSpace(strings.Join(collected, "\n"))
+}
+
+func astNodeSpan(node syntax.ASTNode) syntax.SourceSpan {
+	switch declaration := node.(type) {
+	case *syntax.ImportDeclaration:
+		return declaration.Span
+	case *syntax.TypeDeclaration:
+		return declaration.Span
+	case *syntax.LetDeclaration:
+		return declaration.Span
+	case *syntax.FunctionDeclaration:
+		return declaration.Span
+	case *syntax.RuleDeclaration:
+		return declaration.Span
+	default:
+		return syntax.SourceSpan{}
+	}
 }
 
 func ResolveProjectImport(importer, modulePath string, projectFiles fs.FS) (string, bool) {
