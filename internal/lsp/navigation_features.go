@@ -2,12 +2,38 @@ package lsp
 
 import (
 	"context"
+	"path/filepath"
 
+	"github.com/manifest-configuration-language/mcl/internal/engine"
 	"github.com/manifest-configuration-language/mcl/internal/languageservice"
 	"github.com/manifest-configuration-language/mcl/internal/sourceindex"
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 )
+
+func resourceSchemaLocation(path, source string, position protocol.Position) (*protocol.Location, bool) {
+	apiVersion, kind, _, found := languageservice.ResourceSchemaAt(source, languageservice.Position{
+		Line: int(position.Line), Character: int(position.Character),
+	})
+	if !found {
+		return nil, false
+	}
+	projectRoot := ""
+	if path != "" {
+		if discovered, err := engine.DiscoverProjectRoot(filepath.Dir(path)); err == nil {
+			projectRoot = discovered
+		}
+	}
+	schemaPath, ok := engine.EnsureKubernetesSchemaFile(projectRoot, apiVersion, kind)
+	if !ok {
+		return nil, false
+	}
+	targetURI := uri.URI(filePathToURI(schemaPath))
+	return &protocol.Location{
+		URI:   targetURI,
+		Range: protocol.Range{Start: protocol.Position{Line: 0, Character: 0}, End: protocol.Position{Line: 0, Character: 0}},
+	}, true
+}
 
 func (s *server) TypeDefinition(ctx context.Context, params *protocol.TypeDefinitionParams) (protocol.DefinitionResult, error) {
 	if ctx.Err() != nil {
@@ -41,6 +67,9 @@ func (s *server) TypeDefinition(ctx context.Context, params *protocol.TypeDefini
 		return nil, protocol.ErrContentModified
 	}
 	if definition == nil {
+		if loc, ok := resourceSchemaLocation(path, doc.Text, params.Position); ok {
+			return loc, nil
+		}
 		return nil, nil
 	}
 	start, startOK := lspPosition(definition.Range.Start)

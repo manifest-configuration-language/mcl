@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/manifest-configuration-language/mcl/internal/engine"
 	"github.com/manifest-configuration-language/mcl/internal/languageservice"
 	"github.com/manifest-configuration-language/mcl/internal/syntax"
 	"go.lsp.dev/protocol"
@@ -136,6 +137,15 @@ func (s *server) Hover(ctx context.Context, params *protocol.HoverParams) (*prot
 		return nil, protocol.ErrContentModified
 	}
 	if result == nil {
+		if apiVersion, kind, _, found := languageservice.ResourceSchemaAt(doc.Text, languageservice.Position{Line: int(params.Position.Line), Character: int(params.Position.Character)}); found {
+			if _, summary, description, ok := engine.RenderKubernetesSchemaMCL(apiVersion, kind); ok {
+				value := "```mcl\n" + summary + "\n```"
+				if description != "" {
+					value += "\n\n" + description
+				}
+				return &protocol.Hover{Contents: &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: value}}, nil
+			}
+		}
 		return nil, nil
 	}
 	value := "```mcl\n" + result.Contents + "\n```"

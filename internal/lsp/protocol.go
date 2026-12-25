@@ -205,6 +205,19 @@ func (s *server) Definition(ctx context.Context, params *protocol.DefinitionPara
 	request.Position.Line = int(params.Position.Line)
 	request.Position.Character = int(params.Position.Character)
 	location := state.definition(ctx, request)
+	if location == nil {
+		if document, exists := state.documents[request.TextDocument.URI]; exists && !document.SyncLost {
+			if loc, ok := resourceSchemaLocation(documentPath(request.TextDocument.URI), document.Text, params.Position); ok {
+				if ctx.Err() != nil {
+					return nil, protocol.ErrRequestCancelled
+				}
+				if !s.documentSnapshotIsCurrent(state) {
+					return nil, protocol.ErrContentModified
+				}
+				return loc, nil
+			}
+		}
+	}
 	if document, exists := state.documents[request.TextDocument.URI]; exists && document.SyncLost {
 		location = nil
 	}

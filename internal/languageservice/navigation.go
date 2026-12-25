@@ -819,3 +819,44 @@ func browserTypeExprText(source string, typeExpr syntax.TypeExpr) string {
 
 	return strings.TrimSpace(source[span.Start:span.End])
 }
+
+// ResourceSchemaAt extracts (apiVersion, kind) when position is inside a
+// `resource "<apiVersion>/<kind>"` string literal.
+func ResourceSchemaAt(source string, position Position) (apiVersion, kind string, span syntax.SourceSpan, ok bool) {
+	offset, err := sourceindex.New(source).OffsetAt(sourceindex.Position{Line: position.Line, Character: position.Character})
+	if err != nil {
+		return "", "", syntax.SourceSpan{}, false
+	}
+	lineStart := strings.LastIndexByte(source[:offset], '\n') + 1
+	lineEnd := strings.IndexByte(source[offset:], '\n')
+	if lineEnd < 0 {
+		lineEnd = len(source)
+	} else {
+		lineEnd += offset
+	}
+	line := source[lineStart:lineEnd]
+	rel := offset - lineStart
+	keyword := "resource \""
+	searchFrom := 0
+	for {
+		idx := strings.Index(line[searchFrom:], keyword)
+		if idx < 0 {
+			return "", "", syntax.SourceSpan{}, false
+		}
+		start := searchFrom + idx + len(keyword)
+		endRel := strings.IndexByte(line[start:], '"')
+		if endRel < 0 {
+			return "", "", syntax.SourceSpan{}, false
+		}
+		end := start + endRel
+		if rel >= start-1 && rel <= end+1 {
+			value := line[start:end]
+			slash := strings.LastIndexByte(value, '/')
+			if slash <= 0 || slash == len(value)-1 {
+				return "", "", syntax.SourceSpan{}, false
+			}
+			return value[:slash], value[slash+1:], syntax.SourceSpan{Start: lineStart + start, End: lineStart + end}, true
+		}
+		searchFrom = end + 1
+	}
+}

@@ -569,7 +569,8 @@ func directoryIncludesPath(files *projectFilesystem, dir, targetFile, targetDir 
 	absDir := filepath.Join(files.projectFS.Root(), filepath.FromSlash(dir))
 	mclFiles, err := files.listMCLFiles(absDir, overlays)
 	if err != nil {
-		return false, nil
+		// 存在しないディレクトリ等はinclude元探索の対象外として扱う。
+		return false, nil //nolint:nilerr
 	}
 	for _, candidate := range mclFiles {
 		source, err := files.readLimitedFile(candidate)
