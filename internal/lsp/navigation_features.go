@@ -31,7 +31,8 @@ func (s *server) TypeDefinition(ctx context.Context, params *protocol.TypeDefini
 		return nil, protocol.ErrRequestCancelled
 	}
 	if err != nil {
-		return nil, nil
+		// 編集中の構文エラーなどでsnapshotを作れない場合はサーバー終了ではなく空結果を返す。
+		return nil, nil //nolint:nilerr
 	}
 	definition := languageservice.TypeDefinitionForSnapshot(snapshot, path, languageservice.Position{
 		Line: int(params.Position.Line), Character: int(params.Position.Character),
@@ -79,7 +80,8 @@ func (s *server) DocumentLink(ctx context.Context, params *protocol.DocumentLink
 		return nil, protocol.ErrRequestCancelled
 	}
 	if err != nil {
-		return []protocol.DocumentLink{}, nil
+		// 編集中の構文エラーなどでsnapshotを作れない場合はサーバー終了ではなく空結果を返す。
+		return []protocol.DocumentLink{}, nil //nolint:nilerr
 	}
 	links := languageservice.DocumentLinksForSnapshot(snapshot, path)
 	result := make([]protocol.DocumentLink, 0, len(links))
@@ -128,7 +130,8 @@ func (s *server) DocumentSymbol(ctx context.Context, params *protocol.DocumentSy
 		return nil, protocol.ErrRequestCancelled
 	}
 	if err != nil {
-		return nil, nil
+		// 編集中の構文エラーなどでsnapshotを作れない場合はサーバー終了ではなく空結果を返す。
+		return nil, nil //nolint:nilerr
 	}
 	symbols := languageservice.DocumentSymbolsForSnapshot(snapshot, path)
 	result := make([]protocol.DocumentSymbol, 0, len(symbols))
@@ -138,6 +141,9 @@ func (s *server) DocumentSymbol(ctx context.Context, params *protocol.DocumentSy
 		selStart, selStartOK := lspPosition(symbol.SelectionRange.Start)
 		selEnd, selEndOK := lspPosition(symbol.SelectionRange.End)
 		if !startOK || !endOK || !selStartOK || !selEndOK {
+			continue
+		}
+		if symbol.Kind < 0 || uint64(symbol.Kind) > uint64(^uint32(0)) {
 			continue
 		}
 		item := protocol.DocumentSymbol{
@@ -180,7 +186,8 @@ func (s *server) PrepareRename(ctx context.Context, params *protocol.PrepareRena
 		return nil, protocol.ErrRequestCancelled
 	}
 	if err != nil {
-		return nil, nil
+		// 編集中の構文エラーなどでsnapshotを作れない場合はサーバー終了ではなく空結果を返す。
+		return nil, nil //nolint:nilerr
 	}
 	target, ok := languageservice.ReferenceTargetAtSnapshotWithContext(ctx, snapshot, path, languageservice.Position{
 		Line: int(params.Position.Line), Character: int(params.Position.Character),
@@ -196,7 +203,8 @@ func (s *server) PrepareRename(ctx context.Context, params *protocol.PrepareRena
 		Line: int(params.Position.Line), Character: int(params.Position.Character),
 	})
 	if err != nil {
-		return nil, nil
+		// 編集中の構文エラーなどでsnapshotを作れない場合はサーバー終了ではなく空結果を返す。
+		return nil, nil //nolint:nilerr
 	}
 	nameStart := offset
 	for nameStart > 0 && isIdentifierChar(doc.Text[nameStart-1]) {
