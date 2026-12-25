@@ -176,6 +176,13 @@ func (c *projectConfig) entrySchemas(ctx context.Context, entry ProjectEntry, p 
 		schemas = schemaCatalogMap{}
 	}
 	needed := runtimeProjectGVKs(p.runtime)
+	// When an emit each expression is still deferred (for example, helm.render
+	// whose values reference another resource via ref()), its produced GVKs are
+	// not known yet. Load all schemas indexed for this variant/group so delayed
+	// artifacts still validate against locked CRD schemas after expansion.
+	loadAll := slices.ContainsFunc(p.runtime.Artifacts, func(artifact RuntimeArtifact) bool {
+		return artifact.expandEach
+	})
 	providers := map[string][]indexedProjectSchema{}
 	for _, record := range lock.SchemaIndex() {
 		if record.Variant != entry.Variant || record.Group != entry.Group {
@@ -183,7 +190,7 @@ func (c *projectConfig) entrySchemas(ctx context.Context, entry ProjectEntry, p 
 		}
 		group, version, _ := strings.Cut(record.APIVersion, "/")
 		key := customResourceDefinitionKey{group: group, version: version, kind: record.Kind}
-		if !needed[key] {
+		if !loadAll && !needed[key] {
 			continue
 		}
 		data, err := lock.ReadProjectSchema(record.SHA256)
