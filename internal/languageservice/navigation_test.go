@@ -124,3 +124,30 @@ func TestImportPathAliasMemberNavigationHoverDocsAndSymbols(t *testing.T) {
 		t.Fatalf("DocumentSymbolsForSnapshot() = %+v, want fleet, value, env", symbols)
 	}
 }
+
+func TestStandardLibraryHoverAndSignatureShowParameterAndReturnTypes(t *testing.T) {
+	t.Parallel()
+
+	const source = "import \"std:list\" as lists\nfn inc(x: Int) -> Int:\n  x + 1\nlet xs = [1, 2]\nlet ys = lists.map(xs, inc)\nlet n = len(ys)\n"
+	snapshot, err := NewProjectSemanticSnapshotFromSources(map[string]string{"main.mcl": source})
+	if err != nil {
+		t.Fatalf("NewProjectSemanticSnapshotFromSources() error = %v", err)
+	}
+
+	mapHover := HoverForSnapshot(snapshot, "main.mcl", Position{Line: 4, Character: 16})
+	const wantMap = "lists.map(values: List<T>, transform: (T) -> U) -> List<U>"
+	if mapHover == nil || mapHover.Contents != wantMap || mapHover.Documentation == "" {
+		t.Fatalf("HoverForSnapshot(lists.map) = %+v, want %q with documentation", mapHover, wantMap)
+	}
+
+	lenHover := HoverForSnapshot(snapshot, "main.mcl", Position{Line: 5, Character: 9})
+	const wantLen = "len(value: String | List<Any> | Map<String, Any>) -> Int"
+	if lenHover == nil || lenHover.Contents != wantLen || lenHover.Documentation == "" {
+		t.Fatalf("HoverForSnapshot(len) = %+v, want %q with documentation", lenHover, wantLen)
+	}
+
+	sig := SignatureAt(NavigationParams{Entrypoint: "main.mcl", Source: source, Line: 4, Character: 20}, snapshot, true)
+	if sig == nil || sig.Label != wantMap || sig.Documentation == "" {
+		t.Fatalf("SignatureAt(lists.map) = %+v, want %q with documentation", sig, wantMap)
+	}
+}

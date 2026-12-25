@@ -44,6 +44,9 @@ func (s *server) SignatureHelp(ctx context.Context, params *protocol.SignatureHe
 		return nil, err
 	}
 	info := protocol.SignatureInformation{Label: sig.Label}
+	if sig.Documentation != "" {
+		info.Documentation = &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: sig.Documentation}
+	}
 	for _, name := range sig.Names {
 		info.Parameters = append(info.Parameters, protocol.ParameterInformation{Label: protocol.String(name)})
 	}

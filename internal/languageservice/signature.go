@@ -10,11 +10,12 @@ import (
 
 // CallSignature describes a resolved call. Active is -1 when no slot applies.
 type CallSignature struct {
-	Label      string
-	Names      []string
-	Active     int
-	Edits      []ArgumentEdit
-	parameters []syntax.RuleParameter
+	Label         string
+	Documentation string
+	Names         []string
+	Active        int
+	Edits         []ArgumentEdit
+	parameters    []syntax.RuleParameter
 }
 
 type ArgumentEdit struct {
@@ -76,7 +77,11 @@ func resolveSignature(index *SemanticIndex, call *syntax.CallExpr, source, path 
 	if fn == nil || fn.Function == nil {
 		return CallSignature{}
 	}
-	sig := CallSignature{Label: DeclarationHover(fn, source), parameters: fn.Function.Parameters}
+	sig := CallSignature{
+		Label:         DeclarationHover(fn, source),
+		Documentation: LeadingDocComment(source, fn),
+		parameters:    fn.Function.Parameters,
+	}
 	for _, p := range sig.parameters {
 		sig.Names = append(sig.Names, p.Name)
 	}
@@ -88,7 +93,11 @@ func standardSignature(module, member, name string) CallSignature {
 	if !ok {
 		return CallSignature{}
 	}
-	sig := CallSignature{Label: standardLibrarySignature(name, fn), Names: fn.Parameters}
+	sig := CallSignature{
+		Label:         standardLibrarySignature(name, fn),
+		Documentation: fn.Documentation,
+		Names:         fn.Parameters,
+	}
 	for _, p := range fn.Parameters {
 		sig.parameters = append(sig.parameters, syntax.RuleParameter{Name: p})
 	}

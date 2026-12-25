@@ -196,7 +196,19 @@ func standardLibraryFunction(module, name string) (engine.StandardLibraryFunctio
 }
 
 func standardLibrarySignature(name string, function engine.StandardLibraryFunction) string {
-	return fmt.Sprintf("%s(%s)", name, strings.Join(function.Parameters, ", "))
+	parameters := make([]string, 0, len(function.Parameters))
+	for i, param := range function.Parameters {
+		if i < len(function.ParameterTypes) && function.ParameterTypes[i] != "" {
+			parameters = append(parameters, param+": "+function.ParameterTypes[i])
+			continue
+		}
+		parameters = append(parameters, param)
+	}
+	signature := fmt.Sprintf("%s(%s)", name, strings.Join(parameters, ", "))
+	if function.ReturnType != "" {
+		signature += " -> " + function.ReturnType
+	}
+	return signature
 }
 
 type navigationResult struct {

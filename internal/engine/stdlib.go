@@ -19,6 +19,8 @@ type builtin struct {
 	module          string
 	exportName      string
 	parameters      []string
+	parameterTypes  []string
+	returnType      string
 	documentation   string
 	inference       builtinInference
 	evaluation      builtinEvaluation
@@ -27,12 +29,14 @@ type builtin struct {
 	deferred        builtinDeferredEvaluation
 }
 
-// StandardLibraryFunction describes the exported names registered for a standard-library function.
+// StandardLibraryFunction describes the exported names and signature metadata for a standard-library function.
 type StandardLibraryFunction struct {
-	Module        string
-	Name          string
-	Parameters    []string
-	Documentation string
+	Module         string
+	Name           string
+	Parameters     []string
+	ParameterTypes []string
+	ReturnType     string
+	Documentation  string
 }
 
 // StandardLibraryFunctions returns metadata for exported standard-library functions.
@@ -40,7 +44,12 @@ func StandardLibraryFunctions() []StandardLibraryFunction {
 	functions := make([]StandardLibraryFunction, 0, len(builtinRegistry))
 	for _, item := range builtinRegistry {
 		functions = append(functions, StandardLibraryFunction{
-			Module: item.module, Name: item.exportName, Parameters: append([]string(nil), item.parameters...), Documentation: item.documentation,
+			Module:         item.module,
+			Name:           item.exportName,
+			Parameters:     append([]string(nil), item.parameters...),
+			ParameterTypes: append([]string(nil), item.parameterTypes...),
+			ReturnType:     item.returnType,
+			Documentation:  item.documentation,
 		})
 	}
 
@@ -52,10 +61,12 @@ func LookupStandardLibraryFunction(module, name string) (StandardLibraryFunction
 	for _, item := range builtinRegistry {
 		if item.module == module && item.exportName == name {
 			return StandardLibraryFunction{
-				Module:        item.module,
-				Name:          item.exportName,
-				Parameters:    append([]string(nil), item.parameters...),
-				Documentation: item.documentation,
+				Module:         item.module,
+				Name:           item.exportName,
+				Parameters:     append([]string(nil), item.parameters...),
+				ParameterTypes: append([]string(nil), item.parameterTypes...),
+				ReturnType:     item.returnType,
+				Documentation:  item.documentation,
 			}, true
 		}
 	}
@@ -96,35 +107,35 @@ var builtinRegistry []builtin
 
 func init() {
 	builtinRegistry = []builtin{
-		{name: fnLen, exportName: fnLen, parameters: []string{paramValue}, documentation: "文字列、リスト、マップの長さを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticLenBuiltin, pureEvaluation: evaluateLenBuiltin},
-		{name: fnClone, exportName: fnClone, parameters: []string{paramValue}, documentation: "値のディープコピーを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticCloneBuiltin, pureEvaluation: evaluateCloneBuiltin, deferred: builtinDeferredEvaluationClone},
-		{name: fnContains, module: stdlibStringModule, exportName: "contains", parameters: []string{"text", "substring"}, documentation: "文字列内の部分文字列を検索します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticContainsBuiltin, pureEvaluation: evaluateContainsBuiltin},
-		{name: fnCryptoSHA256, module: "std:crypto", exportName: "sha256", parameters: []string{paramValue, "hexLength"}, documentation: "値を決定的なJSON bytesへ変換し、指定した16進文字数の小文字SHA-256 digestを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticCryptoSHA256, pureEvaluation: evaluateCryptoSHA256},
-		{name: fnJSONEncode, module: "std:json", exportName: "encode", parameters: []string{paramValue}, documentation: "値を決定的なJSON文字列へ変換します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticJSONEncode, pureEvaluation: evaluateJSONEncode},
-		{name: fnHashFNV1a64, module: "std:hash", exportName: "fnv1a64", parameters: []string{paramValue}, documentation: "値を決定的なJSON bytesへ変換し、非暗号学的なFNV-1a 64-bit digestを小文字16進数で返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticFNV1a64, pureEvaluation: evaluateFNV1a64},
-		{name: fnConcat, module: stdlibListModule, exportName: fnConcat, parameters: []string{"first", "second"}, documentation: "2つのリストを連結します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticConcatBuiltin, pureEvaluation: evaluateConcatBuiltin},
-		{name: fnUnion, module: stdlibListModule, exportName: fnUnion, parameters: []string{"first", "second"}, documentation: "重複を除きながら2つのリストを結合します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticUnionBuiltin, pureEvaluation: evaluateUnionBuiltin},
-		{name: fnFlatten, module: stdlibListModule, exportName: fnFlatten, parameters: []string{paramValues}, documentation: "リストのリストを1階層平坦化します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticFlattenBuiltin, pureEvaluation: evaluateFlattenBuiltin},
-		{name: fnReplaceAt, module: stdlibListModule, exportName: fnReplaceAt, parameters: []string{paramValues, paramIndex, paramValue}, documentation: "リストの指定位置にある要素を置き換えます。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticReplaceAtBuiltin, pureEvaluation: evaluateReplaceAtBuiltin},
-		{name: fnMergeByKey, module: stdlibListModule, exportName: fnMergeByKey, parameters: []string{"existing", "overrides", paramKey}, documentation: "指定したキーを使ってマップのリストをマージします。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticMergeByKeyBuiltin, pureEvaluation: evaluateMergeByKeyBuiltin},
-		{name: fnMap, module: stdlibListModule, exportName: fnMap, parameters: []string{paramValues, "transform"}, documentation: "リストの各要素に関数を適用します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder},
-		{name: fnFlatMap, module: stdlibListModule, exportName: fnFlatMap, parameters: []string{paramValues, "transform"}, documentation: "リストの各要素へListを返す関数を適用し、結果を1段平坦化します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder},
-		{name: fnFilter, module: stdlibListModule, exportName: fnFilter, parameters: []string{paramValues, "predicate"}, documentation: "条件に一致する要素だけをリストに残します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder, deferred: builtinDeferredEvaluationPredicate},
-		{name: fnExactlyOne, module: stdlibListModule, exportName: fnExactlyOne, parameters: []string{paramValues, "predicate"}, documentation: "条件に一致する要素が1つであることを確認して返します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder, deferred: builtinDeferredEvaluationPredicate},
-		{name: fnFold, module: stdlibListModule, exportName: fnFold, parameters: []string{paramValues, "initial", "combine"}, documentation: "初期値と関数を使ってリストの要素を1つの値にまとめます。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder},
-		{name: fnMapKeys, module: "std:map", exportName: "keys", parameters: []string{"mapping"}, documentation: "マップのキーを辞書順のList<String>で返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticMapKeysBuiltin, pureEvaluation: evaluateMapKeysBuiltin},
-		{name: fnStringSplit, module: stdlibStringModule, exportName: "split", parameters: []string{"text", "separator"}, documentation: "文字列を区切り文字列で分割し、List<String>で返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticStringSplitBuiltin, pureEvaluation: evaluateStringSplitBuiltin},
-		{name: fnKeyOf, module: "std:map", exportName: fnKeyOf, parameters: []string{"mapping", paramKey}, documentation: "マップに指定したキーが存在することを確認し、そのキーを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticKeyOfBuiltin, pureEvaluation: evaluateKeyOfBuiltin},
-		{name: fnStringJoin, module: stdlibStringModule, exportName: "join", parameters: []string{paramValues, "separator"}, documentation: "StringのListを指定したseparatorで連結します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticStringJoinBuiltin, pureEvaluation: evaluateStringJoinBuiltin},
-		{name: fnStringTrim, module: stdlibStringModule, exportName: "trim", parameters: []string{paramValue}, documentation: "文字列の前後にあるUnicode whitespaceを削除します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticStringTrimBuiltin, pureEvaluation: evaluateStringTrimBuiltin},
-		{name: fnKustomizeBuild, module: "std:kustomize", exportName: "build", parameters: []string{paramSource, paramRevision, "directory"}, documentation: "指定したKustomizeディレクトリをビルドします。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
-		{name: fnManifestLoad, module: "std:manifest", exportName: "load", parameters: []string{paramSource}, documentation: "指定したソースからManifestを読み込みます。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
-		{name: fnManifestMerge, module: "std:manifest", exportName: "merge", parameters: []string{"base", "patch"}, documentation: "Kubernetes Schema のマージ規則に従ってリソースを合成します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferManifestMerge},
-		{name: fnManifestLoadOne, module: "std:manifest", exportName: "loadOne", parameters: []string{paramSource}, documentation: "指定したソースから単一のManifestを読み込みます。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
-		{name: fnHelmRelease, module: "std:helm", exportName: "releaseFromHelmfile", parameters: []string{"file", "name", "namespace"}, documentation: "静的なHelmfileのリリースからsourceとoptionsを取得します。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
-		{name: fnHelmRender, module: "std:helm", exportName: "render", parameters: []string{paramSource, "options"}, documentation: "指定したHelmチャートをレンダリングします。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
-		{name: "lifecycle.withIdentity", module: "std:lifecycle", exportName: "withIdentity", parameters: []string{paramValue, "identity"}, documentation: "Lifecycleが設定された値に操作間で共通の論理キーを設定します。同じArtifactには同じキー、異なるArtifactには異なるキーを指定してください。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticLifecycleWithIdentity, pureEvaluation: lifecycleWithIdentity},
-		{name: fnLifecycleAttach, module: "std:lifecycle", exportName: "attach", parameters: []string{paramValue, "options"}, documentation: "値にLifecycleイベントを関連付けます。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticLifecycleAttachBuiltin, pureEvaluation: lifecycleAttach},
+		{name: fnLen, exportName: fnLen, parameters: []string{paramValue}, parameterTypes: []string{"String | List<Any> | Map<String, Any>"}, returnType: "Int", documentation: "文字列、リスト、マップの長さを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticLenBuiltin, pureEvaluation: evaluateLenBuiltin},
+		{name: fnClone, exportName: fnClone, parameters: []string{paramValue}, parameterTypes: []string{"T"}, returnType: "T", documentation: "値のディープコピーを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticCloneBuiltin, pureEvaluation: evaluateCloneBuiltin, deferred: builtinDeferredEvaluationClone},
+		{name: fnContains, module: stdlibStringModule, exportName: "contains", parameters: []string{"text", "substring"}, parameterTypes: []string{"String", "String"}, returnType: "Bool", documentation: "文字列内の部分文字列を検索します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticContainsBuiltin, pureEvaluation: evaluateContainsBuiltin},
+		{name: fnCryptoSHA256, module: "std:crypto", exportName: "sha256", parameters: []string{paramValue, "hexLength"}, parameterTypes: []string{"Any", "Int"}, returnType: "String", documentation: "値を決定的なJSON bytesへ変換し、指定した16進文字数の小文字SHA-256 digestを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticCryptoSHA256, pureEvaluation: evaluateCryptoSHA256},
+		{name: fnJSONEncode, module: "std:json", exportName: "encode", parameters: []string{paramValue}, parameterTypes: []string{"Any"}, returnType: "String", documentation: "値を決定的なJSON文字列へ変換します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticJSONEncode, pureEvaluation: evaluateJSONEncode},
+		{name: fnHashFNV1a64, module: "std:hash", exportName: "fnv1a64", parameters: []string{paramValue}, parameterTypes: []string{"Any"}, returnType: "String", documentation: "値を決定的なJSON bytesへ変換し、非暗号学的なFNV-1a 64-bit digestを小文字16進数で返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticFNV1a64, pureEvaluation: evaluateFNV1a64},
+		{name: fnConcat, module: stdlibListModule, exportName: fnConcat, parameters: []string{"first", "second"}, parameterTypes: []string{"List<T>", "List<T>"}, returnType: "List<T>", documentation: "2つのリストを連結します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticConcatBuiltin, pureEvaluation: evaluateConcatBuiltin},
+		{name: fnUnion, module: stdlibListModule, exportName: fnUnion, parameters: []string{"first", "second"}, parameterTypes: []string{"List<T>", "List<T>"}, returnType: "List<T>", documentation: "重複を除きながら2つのリストを結合します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticUnionBuiltin, pureEvaluation: evaluateUnionBuiltin},
+		{name: fnFlatten, module: stdlibListModule, exportName: fnFlatten, parameters: []string{paramValues}, parameterTypes: []string{"List<List<T>>"}, returnType: "List<T>", documentation: "リストのリストを1階層平坦化します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticFlattenBuiltin, pureEvaluation: evaluateFlattenBuiltin},
+		{name: fnReplaceAt, module: stdlibListModule, exportName: fnReplaceAt, parameters: []string{paramValues, paramIndex, paramValue}, parameterTypes: []string{"List<T>", "Int", "T"}, returnType: "List<T>", documentation: "リストの指定位置にある要素を置き換えます。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticReplaceAtBuiltin, pureEvaluation: evaluateReplaceAtBuiltin},
+		{name: fnMergeByKey, module: stdlibListModule, exportName: fnMergeByKey, parameters: []string{"existing", "overrides", paramKey}, parameterTypes: []string{"List<Map<String, Any>>", "List<Map<String, Any>>", "String"}, returnType: "List<Map<String, Any>>", documentation: "指定したキーを使ってマップのリストをマージします。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticMergeByKeyBuiltin, pureEvaluation: evaluateMergeByKeyBuiltin},
+		{name: fnMap, module: stdlibListModule, exportName: fnMap, parameters: []string{paramValues, "transform"}, parameterTypes: []string{"List<T>", "(T) -> U"}, returnType: "List<U>", documentation: "リストの各要素に関数を適用します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder},
+		{name: fnFlatMap, module: stdlibListModule, exportName: fnFlatMap, parameters: []string{paramValues, "transform"}, parameterTypes: []string{"List<T>", "(T) -> List<U>"}, returnType: "List<U>", documentation: "リストの各要素へListを返す関数を適用し、結果を1段平坦化します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder},
+		{name: fnFilter, module: stdlibListModule, exportName: fnFilter, parameters: []string{paramValues, "predicate"}, parameterTypes: []string{"List<T>", "(T) -> Bool"}, returnType: "List<T>", documentation: "条件に一致する要素だけをリストに残します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder, deferred: builtinDeferredEvaluationPredicate},
+		{name: fnExactlyOne, module: stdlibListModule, exportName: fnExactlyOne, parameters: []string{paramValues, "predicate"}, parameterTypes: []string{"List<T>", "(T) -> Bool"}, returnType: "T", documentation: "条件に一致する要素が1つであることを確認して返します。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder, deferred: builtinDeferredEvaluationPredicate},
+		{name: fnFold, module: stdlibListModule, exportName: fnFold, parameters: []string{paramValues, "initial", "combine"}, parameterTypes: []string{"List<T>", "Acc", "(Acc, T) -> Acc"}, returnType: "Acc", documentation: "初期値と関数を使ってリストの要素を1つの値にまとめます。", inference: builtinInferenceHigherOrder, evaluation: builtinEvaluationHigherOrder},
+		{name: fnMapKeys, module: "std:map", exportName: "keys", parameters: []string{"mapping"}, parameterTypes: []string{"Map<String, Any>"}, returnType: "List<String>", documentation: "マップのキーを辞書順のList<String>で返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticMapKeysBuiltin, pureEvaluation: evaluateMapKeysBuiltin},
+		{name: fnStringSplit, module: stdlibStringModule, exportName: "split", parameters: []string{"text", "separator"}, parameterTypes: []string{"String", "String"}, returnType: "List<String>", documentation: "文字列を区切り文字列で分割し、List<String>で返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticStringSplitBuiltin, pureEvaluation: evaluateStringSplitBuiltin},
+		{name: fnKeyOf, module: "std:map", exportName: fnKeyOf, parameters: []string{"mapping", paramKey}, parameterTypes: []string{"Map<String, Any>", "String"}, returnType: "String", documentation: "マップに指定したキーが存在することを確認し、そのキーを返します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticKeyOfBuiltin, pureEvaluation: evaluateKeyOfBuiltin},
+		{name: fnStringJoin, module: stdlibStringModule, exportName: "join", parameters: []string{paramValues, "separator"}, parameterTypes: []string{"List<String>", "String"}, returnType: "String", documentation: "StringのListを指定したseparatorで連結します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticStringJoinBuiltin, pureEvaluation: evaluateStringJoinBuiltin},
+		{name: fnStringTrim, module: stdlibStringModule, exportName: "trim", parameters: []string{paramValue}, parameterTypes: []string{"String"}, returnType: "String", documentation: "文字列の前後にあるUnicode whitespaceを削除します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticStringTrimBuiltin, pureEvaluation: evaluateStringTrimBuiltin},
+		{name: fnKustomizeBuild, module: "std:kustomize", exportName: "build", parameters: []string{paramSource, paramRevision, "directory"}, parameterTypes: []string{"String", "String", "String"}, returnType: "List<Map<String, Any>>", documentation: "指定したKustomizeディレクトリをビルドします。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
+		{name: fnManifestLoad, module: "std:manifest", exportName: "load", parameters: []string{paramSource}, parameterTypes: []string{"String"}, returnType: "List<Map<String, Any>>", documentation: "指定したソースからManifestを読み込みます。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
+		{name: fnManifestMerge, module: "std:manifest", exportName: "merge", parameters: []string{"base", "patch"}, parameterTypes: []string{"Map<String, Any>", "Map<String, Any>"}, returnType: "Map<String, Any>", documentation: "Kubernetes Schema のマージ規則に従ってリソースを合成します。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferManifestMerge},
+		{name: fnManifestLoadOne, module: "std:manifest", exportName: "loadOne", parameters: []string{paramSource}, parameterTypes: []string{"String"}, returnType: "Any", documentation: "指定したソースから単一のManifestを読み込みます。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
+		{name: fnHelmRelease, module: "std:helm", exportName: "releaseFromHelmfile", parameters: []string{"file", "name", "namespace"}, parameterTypes: []string{"String", "String", "String"}, returnType: "{ source: Any, options: Map<String, Any> }", documentation: "静的なHelmfileのリリースからsourceとoptionsを取得します。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
+		{name: fnHelmRender, module: "std:helm", exportName: "render", parameters: []string{paramSource, "options"}, parameterTypes: []string{"String | Map<String, Any>", "Map<String, Any>"}, returnType: "List<Map<String, Any>>", documentation: "指定したHelmチャートをレンダリングします。", inference: builtinInferenceAdapter, evaluation: builtinEvaluationAdapter},
+		{name: "lifecycle.withIdentity", module: "std:lifecycle", exportName: "withIdentity", parameters: []string{paramValue, "identity"}, parameterTypes: []string{"T", "String"}, returnType: "T", documentation: "Lifecycleが設定された値に操作間で共通の論理キーを設定します。同じArtifactには同じキー、異なるArtifactには異なるキーを指定してください。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticLifecycleWithIdentity, pureEvaluation: lifecycleWithIdentity},
+		{name: fnLifecycleAttach, module: "std:lifecycle", exportName: "attach", parameters: []string{paramValue, "options"}, parameterTypes: []string{"T", "Map<String, Any>"}, returnType: "T", documentation: "値にLifecycleイベントを関連付けます。", inference: builtinInferenceStatic, evaluation: builtinEvaluationPure, staticInference: inferStaticLifecycleAttachBuiltin, pureEvaluation: lifecycleAttach},
 	}
 }
 
