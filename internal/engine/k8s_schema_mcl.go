@@ -278,6 +278,103 @@ func sanitizeTypeIdent(raw string) string {
 	return b.String()
 }
 
+// KubernetesResourceFieldHover looks up the MCL type and OpenAPI description for
+// the Kubernetes resource field key located at byte offset.
+func KubernetesResourceFieldHover(source string, offset int) (KubernetesFieldCompletion, bool) {
+	module, err := ParseAST(source)
+	if err != nil {
+		return KubernetesFieldCompletion{}, false
+	}
+	for _, node := range module.Nodes {
+		expression := completionExpression(node)
+		if expression == nil {
+			continue
+		}
+		if detail, found := findKubernetesFieldHover(expression, offset); found {
+			return detail, true
+		}
+	}
+	return KubernetesFieldCompletion{}, false
+}
+
+func findKubernetesFieldHover(expression Expr, offset int) (KubernetesFieldCompletion, bool) {
+	switch node := expression.(type) {
+	case *NodeExpr:
+		return findKubernetesFieldHover(node.Body, offset)
+	case *MapExpr:
+		apiVersion, hasAPIVersion := literalMapString(expression, "apiVersion")
+		kind, hasKind := literalMapString(expression, "kind")
+		if hasAPIVersion && hasKind {
+			fieldPath, key, found := locateKubernetesFieldKeyAtOffset(node, nil, offset)
+			if found {
+				resourceSchema, exists, err := k8sschema.BuiltinOpenAPI(apiVersion, kind)
+				if err != nil || !exists || resourceSchema == nil {
+					return KubernetesFieldCompletion{}, false
+				}
+				shortNames := assignSchemaTypeNames(resourceSchema.Definitions, kind)
+				parent := resourceSchema.Lookup(fieldPath...)
+				resolved := resourceSchema.Lookup(append(slices.Clone(fieldPath), key)...)
+				if resolved == nil {
+					return KubernetesFieldCompletion{}, false
+				}
+				detail := KubernetesFieldCompletion{
+					Name:        key,
+					Type:        renderSchemaTypeExpr(resolved, shortNames),
+					Description: strings.TrimSpace(resolved.Description),
+				}
+				if detail.Description == "" && parent != nil {
+					if prop, ok := parent.Properties[key]; ok {
+						detail.Description = strings.TrimSpace(prop.Description)
+					}
+				}
+				for _, item := range resolved.Enum {
+					if text, ok := item.(string); ok {
+						detail.Enum = append(detail.Enum, text)
+					}
+				}
+				return detail, true
+			}
+		}
+		for _, entry := range node.Entries {
+			if detail, found := findKubernetesFieldHover(entry.Value, offset); found {
+				return detail, true
+			}
+		}
+	case *ListExpr:
+		for _, item := range node.Items {
+			if detail, found := findKubernetesFieldHover(item, offset); found {
+				return detail, true
+			}
+		}
+	}
+	return KubernetesFieldCompletion{}, false
+}
+
+func locateKubernetesFieldKeyAtOffset(expression Expr, fieldPath []string, offset int) ([]string, string, bool) {
+	switch node := expression.(type) {
+	case *NodeExpr:
+		return locateKubernetesFieldKeyAtOffset(node.Body, fieldPath, offset)
+	case *MapExpr:
+		for _, entry := range node.Entries {
+			if entry.KeySpan.Start <= offset && offset <= entry.KeySpan.End {
+				return slices.Clone(fieldPath), entry.Key, true
+			}
+		}
+		for _, entry := range node.Entries {
+			if nested, key, found := locateKubernetesFieldKeyAtOffset(entry.Value, append(slices.Clone(fieldPath), entry.Key), offset); found {
+				return nested, key, true
+			}
+		}
+	case *ListExpr:
+		for _, item := range node.Items {
+			if nested, key, found := locateKubernetesFieldKeyAtOffset(item, append(slices.Clone(fieldPath), k8sschema.OpenAPIElements), offset); found {
+				return nested, key, true
+			}
+		}
+	}
+	return nil, "", false
+}
+
 func writeSchemaDoc(b *strings.Builder, description string) {
 	description = strings.TrimSpace(description)
 	if description == "" {

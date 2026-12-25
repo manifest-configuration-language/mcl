@@ -3,9 +3,11 @@ package lsp
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/manifest-configuration-language/mcl/internal/engine"
 	"github.com/manifest-configuration-language/mcl/internal/languageservice"
+	"github.com/manifest-configuration-language/mcl/internal/sourceindex"
 	"github.com/manifest-configuration-language/mcl/internal/syntax"
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -137,11 +139,24 @@ func (s *server) Hover(ctx context.Context, params *protocol.HoverParams) (*prot
 		return nil, protocol.ErrContentModified
 	}
 	if result == nil {
-		if apiVersion, kind, _, found := languageservice.ResourceSchemaAt(doc.Text, languageservice.Position{Line: int(params.Position.Line), Character: int(params.Position.Character)}); found {
+		pos := languageservice.Position{Line: int(params.Position.Line), Character: int(params.Position.Character)}
+		if apiVersion, kind, _, found := languageservice.ResourceSchemaAt(doc.Text, pos); found {
 			if _, summary, description, ok := engine.RenderKubernetesSchemaMCL(apiVersion, kind); ok {
 				value := "```mcl\n" + summary + "\n```"
 				if description != "" {
 					value += "\n\n" + description
+				}
+				return &protocol.Hover{Contents: &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: value}}, nil
+			}
+		}
+		if offset, err := sourceindex.New(doc.Text).OffsetAt(sourceindex.Position{Line: pos.Line, Character: pos.Character}); err == nil {
+			if field, found := engine.KubernetesResourceFieldHover(doc.Text, offset); found {
+				value := "```mcl\n" + field.Name + ": " + field.Type + "\n```"
+				if field.Description != "" {
+					value += "\n\n" + field.Description
+				}
+				if len(field.Enum) > 0 {
+					value += "\n\nAllowed values: `" + strings.Join(field.Enum, "`, `") + "`"
 				}
 				return &protocol.Hover{Contents: &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: value}}, nil
 			}
