@@ -571,7 +571,7 @@ func evaluatePreparedTarget(ctx context.Context, target preparedEvaluationTarget
 		return resultWithReads(err)
 	}
 	if session.catalog == nil {
-		session.catalog, err = loadCRDSchemaCatalogForRuntimeBundle(ctx, session.lock, crdSchemaSources, pending.runtime, target.options.KubernetesVersion, session.update)
+		session.catalog, err = loadCRDSchemaCatalogForRuntimeBundle(ctx, session.lock, crdSchemaSources, config.Validation.ExternalCRDs, pending.runtime, target.options.KubernetesVersion, session.update)
 		if err != nil {
 			return resultWithReads(err)
 		}

@@ -99,6 +99,60 @@ emit explicitNamespace
 	}
 }
 
+func TestProjectExternalCRDValidatesResourcesAndScope(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name      string
+		scope     string
+		namespace string
+		wantError string
+	}{
+		{name: "namespaced without namespace", scope: "Namespaced", wantError: "metadata.namespace"},
+		{name: "cluster with namespace", scope: "Cluster", namespace: "default", wantError: "must not set metadata.namespace"},
+		{name: "namespaced resource accepted", scope: "Namespaced", namespace: "apps"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			root := filepath.Join(string(filepath.Separator), "virtual-project")
+			namespaceLine := ""
+			if test.namespace != "" {
+				namespaceLine = fmt.Sprintf("    namespace: %q\n", test.namespace)
+			}
+			source := fmt.Sprintf(`let resource =
+  apiVersion: "example.test/v1"
+  kind: "Widget"
+  metadata:
+    name: "sample"
+%semit resource
+`, namespaceLine)
+			files := fstest.MapFS{projectConfigFileName: {Data: []byte(fmt.Sprintf(`[[validation.external_crds]]
+api_version = "example.test/v1"
+kind = "Widget"
+scope = %q
+plural = "widgets"
+reason = "The private operator generates this CRD dynamically"
+`, test.scope))}}
+			evaluated, err := Evaluate(t.Context(), EvaluationRequest{Input: ProjectInput{ProjectRoot: root, Entrypoint: projectFileEntrypoint, FS: files, Source: new(source)}})
+			if test.name == "namespaced without namespace" {
+				if err == nil || !strings.Contains(err.Error(), test.wantError) {
+					t.Fatalf("Evaluate() error = %v, want %q", err, test.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Evaluate() error = %v", err)
+			}
+			_, err = Render(evaluated.Bundle)
+			if test.wantError != "" && (err == nil || !strings.Contains(err.Error(), test.wantError)) {
+				t.Fatalf("Render() error = %v, want %q", err, test.wantError)
+			}
+			if test.wantError == "" && err != nil {
+				t.Fatalf("Render() error = %v, want external CRD resource accepted", err)
+			}
+		})
+	}
+}
+
 func TestRegisterRuntimeCRDRejectsDescriptorConflictsInEitherOrder(t *testing.T) {
 	t.Parallel()
 	namespaced := projectCRD("example.test", "Widget", "widgets")

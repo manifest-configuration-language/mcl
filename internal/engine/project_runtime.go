@@ -151,7 +151,7 @@ func runProject(ctx context.Context, req ProjectRequest, update, check bool) ([]
 	if err != nil {
 		return nil, err
 	}
-	catalog, err := loadCRDSchemaCatalogSources(ctx, lock, sources)
+	catalog, err := loadCRDSchemaCatalogSources(ctx, lock, sources, config.Validation.ExternalCRDs)
 	if err != nil {
 		return nil, err
 	}

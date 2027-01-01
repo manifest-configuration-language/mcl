@@ -19,6 +19,7 @@ import (
 	"github.com/manifest-configuration-language/mcl/internal/dependency"
 	"helm.sh/helm/v4/pkg/chart/loader"
 	v2 "helm.sh/helm/v4/pkg/chart/v2"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 type projectConfig struct {
@@ -33,6 +34,21 @@ type projectCRDSchemaSource struct {
 	Revision  string   `toml:"revision"`
 	Directory string   `toml:"directory"`
 	Version   string   `toml:"version"`
+	Format    string   `toml:"format"`
+	Scope     string   `toml:"scope"`
+	Plural    string   `toml:"plural"`
+}
+
+const (
+	crdSchemaFormatCRD        = "crd"
+	crdSchemaFormatJSONSchema = "json_schema"
+)
+
+func (source projectCRDSchemaSource) effectiveFormat() string {
+	if source.Format == "" {
+		return crdSchemaFormatCRD
+	}
+	return source.Format
 }
 
 type indexedCRDSchemaSource struct {
@@ -57,15 +73,19 @@ func loadCRDSchemaCatalog(ctx context.Context, files *projectFilesystem, depende
 		return nil, err
 	}
 
-	return loadCRDSchemaCatalogSources(ctx, dependencies, groups)
+	config, err := readProjectConfig(files)
+	if err != nil {
+		return nil, err
+	}
+	return loadCRDSchemaCatalogSources(ctx, dependencies, groups, config.Validation.ExternalCRDs)
 }
 
-func loadCRDSchemaCatalogForRuntimeBundle(ctx context.Context, dependencies *dependency.Lock, sources []groupedCRDSchemaSource, bundle *RuntimeBundle, kubernetesVersion string, update bool) (map[customResourceDefinitionKey]crdVersionSchema, error) {
-	if !update && !runtimeBundleRequiresCRDSchemaCatalog(bundle, kubernetesVersion) {
+func loadCRDSchemaCatalogForRuntimeBundle(ctx context.Context, dependencies *dependency.Lock, sources []groupedCRDSchemaSource, externalCRDs []projectExternalCRD, bundle *RuntimeBundle, kubernetesVersion string, update bool) (map[customResourceDefinitionKey]crdVersionSchema, error) {
+	if !update && len(externalCRDs) == 0 && !runtimeBundleRequiresCRDSchemaCatalog(bundle, kubernetesVersion) {
 		return nil, nil
 	}
 
-	return loadCRDSchemaCatalogSources(ctx, dependencies, sources)
+	return loadCRDSchemaCatalogSources(ctx, dependencies, sources, externalCRDs)
 }
 
 func readProjectConfig(files *projectFilesystem) (*projectConfig, error) {
@@ -120,13 +140,29 @@ func (config *projectConfig) schemaSources() ([]groupedCRDSchemaSource, error) {
 	return groups, nil
 }
 
-func loadCRDSchemaCatalogSources(ctx context.Context, dependencies *dependency.Lock, groups []groupedCRDSchemaSource) (map[customResourceDefinitionKey]crdVersionSchema, error) {
+func loadCRDSchemaCatalogSources(ctx context.Context, dependencies *dependency.Lock, groups []groupedCRDSchemaSource, externalCRDs []projectExternalCRD) (map[customResourceDefinitionKey]crdVersionSchema, error) {
 	catalog := make(map[customResourceDefinitionKey]crdVersionSchema)
 	for _, group := range groups {
 		source := group.source
 		resolvedFiles, err := loadCRDSchemaSource(ctx, dependencies, source)
 		if err != nil {
 			return nil, fmt.Errorf("load CRD schema source %q: %w", crdSchemaSourceKey(source), err)
+		}
+		if source.effectiveFormat() == crdSchemaFormatJSONSchema {
+			if len(resolvedFiles) != 1 {
+				return nil, fmt.Errorf("JSON schema source %q resolved to %d files, want exactly one", crdSchemaSourceKey(source), len(resolvedFiles))
+			}
+			documents, err := decodeYAMLDocumentNodes(resolvedFiles[0].data)
+			if err != nil {
+				return nil, fmt.Errorf("decode CRD JSON schema %q: %w", resolvedFiles[0].name, err)
+			}
+			if len(documents) != 1 {
+				return nil, fmt.Errorf("CRD JSON schema %q contains %d documents, want exactly one", resolvedFiles[0].name, len(documents))
+			}
+			if err := registerCatalogJSONSchemaYAML(catalog, documents[0], resolvedFiles[0].data, resolvedFiles[0].name, source.Scope, source.Plural); err != nil {
+				return nil, fmt.Errorf("CRD JSON schema %q: %w", resolvedFiles[0].name, err)
+			}
+			continue
 		}
 		var crdDocumentCount int
 		for _, resolvedFile := range resolvedFiles {
@@ -152,12 +188,17 @@ func loadCRDSchemaCatalogSources(ctx context.Context, dependencies *dependency.L
 			return nil, fmt.Errorf("CRD schema source %q contains no CustomResourceDefinition documents", crdSchemaSourceKey(source))
 		}
 	}
+	for _, externalCRD := range externalCRDs {
+		if err := registerExternalCRD(catalog, externalCRD); err != nil {
+			return nil, err
+		}
+	}
 
 	return catalog, nil
 }
 
 func crdSchemaSourceIdentity(source projectCRDSchemaSource) string {
-	return strings.Join([]string{source.Source, source.Revision, source.Directory, source.Version}, "\n")
+	return strings.Join([]string{source.Source, source.Revision, source.Directory, source.Version, source.effectiveFormat(), source.Scope, source.Plural}, "\n")
 }
 
 func crdSchemaSourceKey(source projectCRDSchemaSource) string {
@@ -203,7 +244,32 @@ func validateCRDSchemaSource(source projectCRDSchemaSource) error {
 	if source.Source == "" {
 		return errors.New("remote source is required")
 	}
+	format := source.effectiveFormat()
+	if format != crdSchemaFormatCRD && format != crdSchemaFormatJSONSchema {
+		return fmt.Errorf("unsupported CRD schema format %q", source.Format)
+	}
+	if format == crdSchemaFormatCRD {
+		if source.Scope != "" || source.Plural != "" {
+			return errors.New("scope and plural are only supported when format is \"json_schema\"")
+		}
+	} else {
+		if source.Scope != string(KubernetesResourceScopeNamespaced) && source.Scope != string(KubernetesResourceScopeCluster) {
+			return errors.New("JSON schema source requires scope \"Namespaced\" or \"Cluster\"")
+		}
+		if !validKubernetesResourcePlural(source.Plural) {
+			return errors.New("JSON schema source requires a valid lowercase plural resource name")
+		}
+		if strings.HasPrefix(source.Source, "oci://") {
+			return errors.New("OCI Helm Chart source does not support format \"json_schema\"")
+		}
+		if strings.HasPrefix(source.Source, "git+") && len(source.Files) != 1 {
+			return errors.New("git source with format \"json_schema\" requires exactly one file in files")
+		}
+	}
 	for _, file := range source.Files {
+		if format == crdSchemaFormatJSONSchema && validJSONSchemaArchivePath(file) {
+			continue
+		}
 		if !validCRDSchemaArchivePath(file) {
 			return errors.New("files must contain normalized relative YAML file paths")
 		}
@@ -211,14 +277,17 @@ func validateCRDSchemaSource(source projectCRDSchemaSource) error {
 	switch {
 	case strings.HasPrefix(source.Source, "https://"):
 		if len(source.Files) != 0 || source.Revision != "" || source.Directory != "" || source.Version != "" {
-			return errors.New("HTTPS YAML source cannot include files, revision, directory, or version")
+			return errors.New("HTTPS source cannot include files, revision, directory, or version")
 		}
 		parsed, err := url.Parse(source.Source)
 		if err != nil {
 			return err
 		}
 		if parsed.RawQuery != "" || parsed.Fragment != "" {
-			return errors.New("HTTPS YAML source must not include a query or fragment")
+			return errors.New("HTTPS source must not include a query or fragment")
+		}
+		if format == crdSchemaFormatJSONSchema && !validJSONSchemaArchivePath(path.Base(parsed.Path)) {
+			return errors.New("JSON schema HTTPS source must use a .json, .yaml, or .yml path")
 		}
 		if _, _, err := dependency.SchemaSourceURL(source.Source); err != nil {
 			return err
@@ -240,6 +309,9 @@ func validateCRDSchemaSource(source projectCRDSchemaSource) error {
 		if source.Revision != "" || source.Directory != "" {
 			return errors.New("OCI source cannot include revision or directory")
 		}
+		if format == crdSchemaFormatJSONSchema {
+			return errors.New("OCI Helm Chart source does not support format \"json_schema\"")
+		}
 		if err := dependency.ValidateOCIChartSource(source.Source); err != nil {
 			return err
 		}
@@ -247,14 +319,22 @@ func validateCRDSchemaSource(source projectCRDSchemaSource) error {
 			return errors.New("OCI Helm Chart source requires a version")
 		}
 	default:
-		return errors.New("source must be an HTTPS YAML URL, git+https repository, or OCI Helm Chart")
+		return errors.New("source must be an HTTPS URL, git+https repository, or OCI Helm Chart")
 	}
 
 	return nil
 }
 
+func validKubernetesResourcePlural(value string) bool {
+	return value != "" && strings.ToLower(value) == value && len(validation.IsDNS1123Label(value)) == 0
+}
+
 func validCRDSchemaArchivePath(value string) bool {
 	return value != "" && !strings.Contains(value, "\\") && !path.IsAbs(value) && path.Clean(value) == value && value != "." && value != ".." && !strings.HasPrefix(value, "../") && (strings.HasSuffix(value, ".yaml") || strings.HasSuffix(value, ".yml"))
+}
+
+func validJSONSchemaArchivePath(value string) bool {
+	return validCRDSchemaArchivePath(value) || (value != "" && !strings.Contains(value, "\\") && !path.IsAbs(value) && path.Clean(value) == value && value != "." && value != ".." && !strings.HasPrefix(value, "../") && strings.HasSuffix(value, ".json"))
 }
 
 func loadCRDSchemaSource(ctx context.Context, dependencies *dependency.Lock, source projectCRDSchemaSource) ([]resolvedCRDSchemaFile, error) {
@@ -278,7 +358,7 @@ func loadCRDSchemaSource(ctx context.Context, dependencies *dependency.Lock, sou
 			return nil, err
 		}
 
-		return crdSchemasFromTar(source.Source+"@"+source.Revision+"/"+source.Directory, archive, source.Files)
+		return crdSchemasFromTar(source.Source+"@"+source.Revision+"/"+source.Directory, archive, source.Files, source.effectiveFormat() == crdSchemaFormatJSONSchema)
 	case strings.HasPrefix(source.Source, "oci://"):
 		archive, err := dependencies.LoadOCIChart(source.Source, source.Version)
 		if err != nil {
@@ -337,7 +417,7 @@ func loadCRDSchemaSource(ctx context.Context, dependencies *dependency.Lock, sou
 	}
 }
 
-func crdSchemasFromTar(source string, archive []byte, selectedPaths []string) ([]resolvedCRDSchemaFile, error) {
+func crdSchemasFromTar(source string, archive []byte, selectedPaths []string, allowJSON bool) ([]resolvedCRDSchemaFile, error) {
 	reader := tar.NewReader(bytes.NewReader(archive))
 	files := make([]resolvedCRDSchemaFile, 0)
 	selected := make(map[string]struct{}, len(selectedPaths))
@@ -373,7 +453,7 @@ func crdSchemasFromTar(source string, archive []byte, selectedPaths []string) ([
 			}
 			delete(selected, name)
 		}
-		if !strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, ".yml") {
+		if !strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, ".yml") && (!allowJSON || !strings.HasSuffix(name, ".json")) {
 			continue
 		}
 		data, err := io.ReadAll(io.LimitReader(reader, header.Size+1))

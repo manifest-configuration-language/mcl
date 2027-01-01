@@ -41,6 +41,7 @@ type crdVersionSchema struct {
 	location          SourceDiagnosticLocation
 	served            bool
 	descriptor        KubernetesResourceDescriptor
+	external          bool
 	fingerprint       [sha256.Size]byte
 }
 
@@ -174,6 +175,13 @@ func validateRuntimeBundleCustomResourcesWithCatalog(ctx context.Context, artifa
 			continue
 		}
 		metadata := artifact.Value.Metadata()
+		if registered.external && registered.descriptor.Scope == KubernetesResourceScopeNamespaced {
+			objectMeta, hasMetadata := runtimeMapValue(resource, "metadata")
+			namespace, hasNamespace := runtimeStringField(objectMeta, "namespace")
+			if !hasMetadata || !hasNamespace || namespace == "" {
+				return nil, sourceDiagnostic(metadata.SourcePath, metadata.Span, errors.New("external namespaced CRD resource must set metadata.namespace"))
+			}
+		}
 		if !registered.served {
 			return nil, sourceDiagnostic(metadata.SourcePath, metadata.Span, fmt.Errorf("custom resource %s uses unserved version %q", kind, apiVersion))
 		}
@@ -304,6 +312,158 @@ func registerCatalogCustomResourceDefinitionYAML(schemas map[customResourceDefin
 	return nil
 }
 
+func registerCatalogJSONSchemaYAML(schemas map[customResourceDefinitionKey]crdVersionSchema, document *yaml.Node, source []byte, sourcePath, scope, plural string) error {
+	if document == nil || document.Kind != yaml.MappingNode {
+		return errors.New("JSON schema root must be a Map")
+	}
+	gvk, exists := yamlNodeMapValue(document, "x-kubernetes-group-version-kind")
+	if !exists || gvk.Kind != yaml.SequenceNode || len(gvk.Content) != 1 {
+		return errors.New("x-kubernetes-group-version-kind must contain exactly one entry")
+	}
+	group, hasGroup := yamlNodeStringField(gvk.Content[0], "group")
+	version, hasVersion := yamlNodeStringField(gvk.Content[0], "version")
+	kind, hasKind := yamlNodeStringField(gvk.Content[0], "kind")
+	if !hasGroup || group == "" || !hasVersion || version == "" || !hasKind || kind == "" {
+		return errors.New("x-kubernetes-group-version-kind entry requires non-empty group, version, and kind")
+	}
+	descriptor := KubernetesResourceDescriptor{APIGroup: group, Kind: kind, ResourceName: plural, Scope: KubernetesResourceScope(scope)}
+	if _, _, err := kubernetesResourceDescriptorFromPublic(descriptor); err != nil {
+		return err
+	}
+	normalized, err := normalizeJSONSchemaToOpenAPIV3(document)
+	if err != nil {
+		return err
+	}
+	lineIndex := sourceindex.New(string(source))
+	location := SourceDiagnosticLocation{Path: sourcePath, Span: yamlNodeSourceSpan(source, lineIndex, document), Message: "CRD JSON schema"}
+	key := customResourceDefinitionKey{group: group, version: version, kind: kind}
+	return registerCRDVersionSchema(schemas, key, crdVersionSchema{served: true, descriptor: descriptor, openAPISchemaNode: normalized, location: location})
+}
+
+func registerExternalCRD(schemas map[customResourceDefinitionKey]crdVersionSchema, external projectExternalCRD) error {
+	group, version, _ := strings.Cut(external.APIVersion, "/")
+	key := customResourceDefinitionKey{group: group, version: version, kind: external.Kind}
+	if _, exists := schemas[key]; exists {
+		return fmt.Errorf("external CRD %s/%s duplicates a registered CRD schema", external.APIVersion, external.Kind)
+	}
+	descriptor := KubernetesResourceDescriptor{APIGroup: group, Kind: external.Kind, ResourceName: external.Plural, Scope: KubernetesResourceScope(external.Scope)}
+	if _, _, err := kubernetesResourceDescriptorFromPublic(descriptor); err != nil {
+		return err
+	}
+	schema := &yaml.Node{
+		Kind: yaml.MappingNode,
+		Tag:  "!!map",
+		Content: []*yaml.Node{
+			{Kind: yaml.ScalarNode, Tag: yamlTagString, Value: "type"},
+			{Kind: yaml.ScalarNode, Tag: yamlTagString, Value: "object"},
+			{Kind: yaml.ScalarNode, Tag: yamlTagString, Value: "x-kubernetes-preserve-unknown-fields"},
+			{Kind: yaml.ScalarNode, Tag: yamlTagBool, Value: "true"},
+		},
+	}
+	schemas[key] = crdVersionSchema{served: true, descriptor: descriptor, external: true, openAPISchemaNode: schema}
+	return nil
+}
+
+func normalizeJSONSchemaToOpenAPIV3(document *yaml.Node) (*yaml.Node, error) {
+	normalized := cloneYAMLNode(document)
+	for _, field := range []string{"$schema", "id", "$id", "x-kubernetes-group-version-kind"} {
+		removeYAMLNodeMapValue(normalized, field)
+	}
+	if err := normalizeJSONSchemaNodeTypes(normalized); err != nil {
+		return nil, err
+	}
+	return normalized, nil
+}
+
+func cloneYAMLNode(node *yaml.Node) *yaml.Node {
+	clone := *node
+	clone.Content = make([]*yaml.Node, len(node.Content))
+	for index, child := range node.Content {
+		clone.Content[index] = cloneYAMLNode(child)
+	}
+	if node.Alias != nil {
+		clone.Alias = node.Alias
+	}
+	return &clone
+}
+
+func removeYAMLNodeMapValue(node *yaml.Node, field string) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return
+	}
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		if node.Content[index].Kind == yaml.ScalarNode && node.Content[index].Value == field {
+			node.Content = slices.Delete(node.Content, index, index+2)
+			return
+		}
+	}
+}
+
+func normalizeJSONSchemaNodeTypes(node *yaml.Node) error {
+	if node == nil {
+		return nil
+	}
+	if node.Kind == yaml.MappingNode {
+		typeNode, hasType := yamlNodeMapValue(node, "type")
+		if hasType && typeNode.Kind == yaml.SequenceNode {
+			if err := normalizeJSONSchemaTypeArray(node, typeNode); err != nil {
+				return err
+			}
+		}
+	}
+	for _, child := range node.Content {
+		if err := normalizeJSONSchemaNodeTypes(child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func normalizeJSONSchemaTypeArray(schema, typeNode *yaml.Node) error {
+	if len(typeNode.Content) == 1 && typeNode.Content[0].Kind == yaml.ScalarNode && typeNode.Content[0].Tag == yamlTagString && typeNode.Content[0].Value != "null" {
+		typeNode.Kind = yaml.ScalarNode
+		typeNode.Tag = yamlTagString
+		typeNode.Value = typeNode.Content[0].Value
+		typeNode.Content = nil
+		return nil
+	}
+	if len(typeNode.Content) != 2 {
+		return errors.New("JSON schema type arrays must contain one type or a nullable type pair")
+	}
+	values := make([]string, 2)
+	for index, item := range typeNode.Content {
+		if item.Kind != yaml.ScalarNode || item.Tag != yamlTagString {
+			return errors.New("JSON schema type array entries must be strings")
+		}
+		values[index] = item.Value
+	}
+	if values[0] == "null" || values[1] == "null" {
+		nonNull := values[0]
+		if nonNull == "null" {
+			nonNull = values[1]
+		}
+		if nonNull == "null" {
+			return errors.New("JSON schema type array cannot contain only null")
+		}
+		typeNode.Kind = yaml.ScalarNode
+		typeNode.Tag = yamlTagString
+		typeNode.Value = nonNull
+		typeNode.Content = nil
+		if _, exists := yamlNodeMapValue(schema, "nullable"); !exists {
+			key := &yaml.Node{Kind: yaml.ScalarNode, Tag: yamlTagString, Value: "nullable"}
+			value := &yaml.Node{Kind: yaml.ScalarNode, Tag: yamlTagBool, Value: "true"}
+			schema.Content = append(schema.Content, key, value)
+		}
+		return nil
+	}
+	intOrString, exists := yamlNodeMapValue(schema, "x-kubernetes-int-or-string")
+	if exists && intOrString.Kind == yaml.ScalarNode && intOrString.Tag == yamlTagBool && intOrString.Value == "true" && slices.Contains(values, "integer") && slices.Contains(values, "string") {
+		removeYAMLNodeMapValue(schema, "type")
+		return nil
+	}
+	return fmt.Errorf("JSON schema type array %q cannot be represented by Kubernetes OpenAPI v3", values)
+}
+
 func yamlNodeMapValue(node *yaml.Node, field string) (*yaml.Node, bool) {
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil, false
@@ -423,6 +583,9 @@ func registerCRDVersionSchema(schemas map[customResourceDefinitionKey]crdVersion
 		schemas[key] = registered
 
 		return nil
+	}
+	if existing.external != registered.external {
+		return fmt.Errorf("external CRD %s %s/%s conflicts with a registered schema", key.kind, key.group, key.version)
 	}
 	if err := ensureCRDVersionFingerprint(&existing); err != nil {
 		return fmt.Errorf("encode schema for %s %s/%s: %w", key.kind, key.group, key.version, err)

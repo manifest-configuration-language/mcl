@@ -46,7 +46,15 @@ type projectDeclaration struct {
 }
 type projectValidation struct {
 	ExternalResources []projectExternalResource `toml:"external_resources"`
+	ExternalCRDs      []projectExternalCRD      `toml:"external_crds"`
 	Rules             []projectRule             `toml:"rules"`
+}
+type projectExternalCRD struct {
+	APIVersion string `toml:"api_version"`
+	Kind       string `toml:"kind"`
+	Scope      string `toml:"scope"`
+	Plural     string `toml:"plural"`
+	Reason     string `toml:"reason"`
 }
 type projectExternalResource struct {
 	Variant    string `toml:"variant"`
@@ -128,6 +136,22 @@ func (c *projectConfig) validate() error {
 		if !validKubernetesAPIVersion(version) || r.Kind == "" || r.Name == "" || strings.TrimSpace(r.Reason) == "" || strings.ContainsAny(r.Variant+r.APIVersion+r.Kind+r.Namespace+r.Name, "*?[]") {
 			return fmt.Errorf("invalid external resource %s/%s: require an exact identity and reason", r.Kind, r.Name)
 		}
+	}
+	externalCRDs := make(map[customResourceDefinitionKey]struct{}, len(c.Validation.ExternalCRDs))
+	for _, crd := range c.Validation.ExternalCRDs {
+		group, version, grouped := strings.Cut(crd.APIVersion, "/")
+		if !grouped || group == "" || version == "" || strings.Contains(version, "/") || !validKubernetesAPIVersion(version) || crd.Kind == "" || strings.TrimSpace(crd.Reason) == "" {
+			return fmt.Errorf("invalid external CRD %s/%s: require a grouped API version, kind and reason", crd.APIVersion, crd.Kind)
+		}
+		descriptor := KubernetesResourceDescriptor{APIGroup: group, Kind: crd.Kind, ResourceName: crd.Plural, Scope: KubernetesResourceScope(crd.Scope)}
+		if _, _, err := kubernetesResourceDescriptorFromPublic(descriptor); err != nil {
+			return fmt.Errorf("invalid external CRD %s/%s: %w", crd.APIVersion, crd.Kind, err)
+		}
+		key := customResourceDefinitionKey{group: group, version: version, kind: crd.Kind}
+		if _, duplicate := externalCRDs[key]; duplicate {
+			return fmt.Errorf("duplicate external CRD %s/%s", crd.APIVersion, crd.Kind)
+		}
+		externalCRDs[key] = struct{}{}
 	}
 	for _, r := range c.Validation.Rules {
 		if !validProjectPath(r.Module) || !strings.HasSuffix(r.Module, ".mcl") || r.Rule == "" || (r.Scope != entryScope && r.Scope != variantScope) {
