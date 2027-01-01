@@ -1,8 +1,12 @@
 package engine
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+
+	crdvalidation "k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
 func TestRegisterCatalogJSONSchemaYAMLNormalizesAndCompiles(t *testing.T) {
@@ -48,7 +52,7 @@ properties:
 		t.Fatalf("decodeYAMLDocumentNodes() = (%d documents, %v), want one document", len(documents), err)
 	}
 	catalog := make(map[customResourceDefinitionKey]crdVersionSchema)
-	if err := registerCatalogJSONSchemaYAML(catalog, documents[0], source, "virtualmachine_v1.json", "Namespaced", "virtualmachines"); err != nil {
+	if err := registerCatalogJSONSchemaYAML(catalog, documents[0], source, "virtualmachine_v1.json", "Namespaced", "virtualmachines", "", ""); err != nil {
 		t.Fatalf("registerCatalogJSONSchemaYAML() error = %v", err)
 	}
 	key := customResourceDefinitionKey{group: "kubevirt.io", version: "v1", kind: "VirtualMachine"}
@@ -86,7 +90,7 @@ func TestRegisterCatalogJSONSchemaYAMLRejectsInvalidGVKAndTypes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = registerCatalogJSONSchemaYAML(make(map[customResourceDefinitionKey]crdVersionSchema), documents[0], []byte(test.source), "schema.json", "Namespaced", "widgets")
+			err = registerCatalogJSONSchemaYAML(make(map[customResourceDefinitionKey]crdVersionSchema), documents[0], []byte(test.source), "schema.json", "Namespaced", "widgets", "", "")
 			if err == nil {
 				t.Fatal("registerCatalogJSONSchemaYAML() succeeded, want an error")
 			}
@@ -116,7 +120,7 @@ type: object
 		t.Fatal(err)
 	}
 	catalog := make(map[customResourceDefinitionKey]crdVersionSchema)
-	if err := registerCatalogJSONSchemaYAML(catalog, documents[0], source, "schema.json", "Namespaced", "virtualmachines"); err != nil {
+	if err := registerCatalogJSONSchemaYAML(catalog, documents[0], source, "schema.json", "Namespaced", "virtualmachines", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	external := projectExternalCRD{APIVersion: "kubevirt.io/v1", Kind: "VirtualMachine", Scope: "Namespaced", Plural: "virtualmachines", Reason: "No standalone CRD is published"}
@@ -132,4 +136,122 @@ type: object
 	if err := registerCRDVersionSchema(externalCatalog, key, crdVersionSchema{served: true, descriptor: registered.descriptor, openAPISchemaNode: registered.openAPISchemaNode}); err == nil {
 		t.Fatal("registerCRDVersionSchema() succeeded for a GVK registered as external")
 	}
+}
+
+func TestRegisterCatalogJSONSchemaYAMLWithFallbackGVK(t *testing.T) {
+	t.Parallel()
+	catalogSchema := []byte(`type: object
+additionalProperties: false
+properties:
+  apiVersion:
+    type: string
+  kind:
+    type: string
+  metadata:
+    type: object
+    x-kubernetes-preserve-unknown-fields: true
+  spec:
+    type: object
+    additionalProperties: false
+    required:
+      - running
+    properties:
+      running:
+        type: boolean
+      cores:
+        anyOf:
+          - type: integer
+          - type: string
+        x-kubernetes-int-or-string: true
+`)
+	documents, err := decodeYAMLDocumentNodes(catalogSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := make(map[customResourceDefinitionKey]crdVersionSchema)
+	if err := registerCatalogJSONSchemaYAML(catalog, documents[0], catalogSchema, "virtualmachine_v1.json", "Namespaced", "virtualmachines", "kubevirt.io/v1", "VirtualMachine"); err != nil {
+		t.Fatalf("registerCatalogJSONSchemaYAML() error = %v", err)
+	}
+	key := customResourceDefinitionKey{group: "kubevirt.io", version: "v1", kind: "VirtualMachine"}
+	schema := catalog[key]
+	if err := compileCRDVersionSchema(&schema); err != nil {
+		t.Fatalf("compileCRDVersionSchema() error = %v", err)
+	}
+	validCR := map[string]any{
+		"apiVersion": "kubevirt.io/v1",
+		"kind":       "VirtualMachine",
+		"metadata":   map[string]any{"name": "rikka"},
+		"spec":       map[string]any{"running": true, "cores": "2"},
+	}
+	if errs := crdvalidation.ValidateCustomResource(field.NewPath("resource"), validCR, schema.validator); len(errs) != 0 {
+		t.Fatalf("ValidateCustomResource(valid) errors = %v, want none", errs)
+	}
+	invalidCR := map[string]any{
+		"apiVersion": "kubevirt.io/v1",
+		"kind":       "VirtualMachine",
+		"metadata":   map[string]any{"name": "rikka"},
+		"spec":       map[string]any{"unknownField": true},
+	}
+	if errs := crdvalidation.ValidateCustomResource(field.NewPath("resource"), invalidCR, schema.validator); len(errs) == 0 {
+		t.Fatal("ValidateCustomResource(invalid) succeeded, want validation errors")
+	}
+
+	encoded, err := yamlNodeToJSONBytes(schema.openAPISchemaNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := compileCRDValidatorJSONBytes(encoded); err != nil {
+		t.Fatalf("compileCRDValidatorJSONBytes() error = %v", err)
+	}
+}
+
+func TestRegisterCatalogJSONSchemaYAMLChecksFallbackGVKConsistency(t *testing.T) {
+	t.Parallel()
+	withGVK := []byte(`x-kubernetes-group-version-kind: [{group: kubevirt.io, version: v1, kind: VirtualMachine}]
+type: object
+`)
+	withGVKDocs, err := decodeYAMLDocumentNodes(withGVK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutGVK := []byte("type: object\n")
+	withoutGVKDocs, err := decodeYAMLDocumentNodes(withoutGVK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name       string
+		doc        []byte
+		apiVersion string
+		kind       string
+		wantErr    string
+	}{
+		{name: "missing GVK without fallback", doc: withoutGVK, wantErr: "api_version and kind"},
+		{name: "embedded GVK matches fallback", doc: withGVK, apiVersion: "kubevirt.io/v1", kind: "VirtualMachine"},
+		{name: "embedded GVK conflicts with fallback apiVersion", doc: withGVK, apiVersion: "kubevirt.io/v1alpha3", kind: "VirtualMachine", wantErr: "conflicts"},
+		{name: "embedded GVK conflicts with fallback kind", doc: withGVK, apiVersion: "kubevirt.io/v1", kind: "VirtualMachineInstance", wantErr: "conflicts"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			docs := withoutGVKDocs
+			if string(test.doc) == string(withGVK) {
+				docs = withGVKDocs
+			}
+			err := registerCatalogJSONSchemaYAML(make(map[customResourceDefinitionKey]crdVersionSchema), docs[0], test.doc, "schema.json", "Namespaced", "virtualmachines", test.apiVersion, test.kind)
+			if test.wantErr == "" {
+				if err != nil {
+					t.Fatalf("registerCatalogJSONSchemaYAML() error = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("registerCatalogJSONSchemaYAML() error = %v, want substring %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func yamlNodeToJSONBytes(node any) ([]byte, error) {
+	return json.Marshal(node)
 }

@@ -29,14 +29,16 @@ type projectConfig struct {
 }
 
 type projectCRDSchemaSource struct {
-	Files     []string `toml:"files"`
-	Source    string   `toml:"source"`
-	Revision  string   `toml:"revision"`
-	Directory string   `toml:"directory"`
-	Version   string   `toml:"version"`
-	Format    string   `toml:"format"`
-	Scope     string   `toml:"scope"`
-	Plural    string   `toml:"plural"`
+	Files      []string `toml:"files"`
+	Source     string   `toml:"source"`
+	Revision   string   `toml:"revision"`
+	Directory  string   `toml:"directory"`
+	Version    string   `toml:"version"`
+	Format     string   `toml:"format"`
+	Scope      string   `toml:"scope"`
+	Plural     string   `toml:"plural"`
+	APIVersion string   `toml:"api_version"`
+	Kind       string   `toml:"kind"`
 }
 
 const (
@@ -159,7 +161,7 @@ func loadCRDSchemaCatalogSources(ctx context.Context, dependencies *dependency.L
 			if len(documents) != 1 {
 				return nil, fmt.Errorf("CRD JSON schema %q contains %d documents, want exactly one", resolvedFiles[0].name, len(documents))
 			}
-			if err := registerCatalogJSONSchemaYAML(catalog, documents[0], resolvedFiles[0].data, resolvedFiles[0].name, source.Scope, source.Plural); err != nil {
+			if err := registerCatalogJSONSchemaYAML(catalog, documents[0], resolvedFiles[0].data, resolvedFiles[0].name, source.Scope, source.Plural, source.APIVersion, source.Kind); err != nil {
 				return nil, fmt.Errorf("CRD JSON schema %q: %w", resolvedFiles[0].name, err)
 			}
 			continue
@@ -198,7 +200,7 @@ func loadCRDSchemaCatalogSources(ctx context.Context, dependencies *dependency.L
 }
 
 func crdSchemaSourceIdentity(source projectCRDSchemaSource) string {
-	return strings.Join([]string{source.Source, source.Revision, source.Directory, source.Version, source.effectiveFormat(), source.Scope, source.Plural}, "\n")
+	return strings.Join([]string{source.Source, source.Revision, source.Directory, source.Version, source.effectiveFormat(), source.Scope, source.Plural, source.APIVersion, source.Kind}, "\n")
 }
 
 func crdSchemaSourceKey(source projectCRDSchemaSource) string {
@@ -249,8 +251,8 @@ func validateCRDSchemaSource(source projectCRDSchemaSource) error {
 		return fmt.Errorf("unsupported CRD schema format %q", source.Format)
 	}
 	if format == crdSchemaFormatCRD {
-		if source.Scope != "" || source.Plural != "" {
-			return errors.New("scope and plural are only supported when format is \"json_schema\"")
+		if source.Scope != "" || source.Plural != "" || source.APIVersion != "" || source.Kind != "" {
+			return errors.New("scope, plural, api_version, and kind are only supported when format is \"json_schema\"")
 		}
 	} else {
 		if source.Scope != string(KubernetesResourceScopeNamespaced) && source.Scope != string(KubernetesResourceScopeCluster) {
@@ -258,6 +260,19 @@ func validateCRDSchemaSource(source projectCRDSchemaSource) error {
 		}
 		if !validKubernetesResourcePlural(source.Plural) {
 			return errors.New("JSON schema source requires a valid lowercase plural resource name")
+		}
+		if (source.APIVersion == "") != (source.Kind == "") {
+			return errors.New("JSON schema source requires both api_version and kind when either is specified")
+		}
+		if source.APIVersion != "" {
+			group, version, grouped := strings.Cut(source.APIVersion, "/")
+			if !grouped || group == "" || version == "" || strings.Contains(version, "/") || !validKubernetesAPIVersion(version) {
+				return fmt.Errorf("JSON schema source api_version %q must be a grouped Kubernetes API version", source.APIVersion)
+			}
+			descriptor := KubernetesResourceDescriptor{APIGroup: group, Kind: source.Kind, ResourceName: source.Plural, Scope: KubernetesResourceScope(source.Scope)}
+			if _, _, err := kubernetesResourceDescriptorFromPublic(descriptor); err != nil {
+				return fmt.Errorf("JSON schema source %s/%s: %w", source.APIVersion, source.Kind, err)
+			}
 		}
 		if strings.HasPrefix(source.Source, "oci://") {
 			return errors.New("OCI Helm Chart source does not support format \"json_schema\"")

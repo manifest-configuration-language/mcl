@@ -312,19 +312,40 @@ func registerCatalogCustomResourceDefinitionYAML(schemas map[customResourceDefin
 	return nil
 }
 
-func registerCatalogJSONSchemaYAML(schemas map[customResourceDefinitionKey]crdVersionSchema, document *yaml.Node, source []byte, sourcePath, scope, plural string) error {
+func registerCatalogJSONSchemaYAML(schemas map[customResourceDefinitionKey]crdVersionSchema, document *yaml.Node, source []byte, sourcePath, scope, plural, fallbackAPIVersion, fallbackKind string) error {
 	if document == nil || document.Kind != yaml.MappingNode {
 		return errors.New("JSON schema root must be a Map")
 	}
+	var group, version, kind string
 	gvk, exists := yamlNodeMapValue(document, "x-kubernetes-group-version-kind")
-	if !exists || gvk.Kind != yaml.SequenceNode || len(gvk.Content) != 1 {
-		return errors.New("x-kubernetes-group-version-kind must contain exactly one entry")
-	}
-	group, hasGroup := yamlNodeStringField(gvk.Content[0], "group")
-	version, hasVersion := yamlNodeStringField(gvk.Content[0], "version")
-	kind, hasKind := yamlNodeStringField(gvk.Content[0], "kind")
-	if !hasGroup || group == "" || !hasVersion || version == "" || !hasKind || kind == "" {
-		return errors.New("x-kubernetes-group-version-kind entry requires non-empty group, version, and kind")
+	if exists {
+		if gvk.Kind != yaml.SequenceNode || len(gvk.Content) != 1 {
+			return errors.New("x-kubernetes-group-version-kind must contain exactly one entry")
+		}
+		var hasGroup, hasVersion, hasKind bool
+		group, hasGroup = yamlNodeStringField(gvk.Content[0], "group")
+		version, hasVersion = yamlNodeStringField(gvk.Content[0], "version")
+		kind, hasKind = yamlNodeStringField(gvk.Content[0], "kind")
+		if !hasGroup || group == "" || !hasVersion || version == "" || !hasKind || kind == "" {
+			return errors.New("x-kubernetes-group-version-kind entry requires non-empty group, version, and kind")
+		}
+		// フォールバックと埋め込みGVKの両方がある場合は、指定ミスによる別リソース登録を防ぐために一致を検証する。
+		if fallbackAPIVersion != "" || fallbackKind != "" {
+			schemaAPIVersion := group + "/" + version
+			if schemaAPIVersion != fallbackAPIVersion || kind != fallbackKind {
+				return fmt.Errorf("JSON schema GVK %s/%s conflicts with configured %s/%s", schemaAPIVersion, kind, fallbackAPIVersion, fallbackKind)
+			}
+		}
+	} else {
+		if fallbackAPIVersion == "" || fallbackKind == "" {
+			return errors.New("JSON schema is missing x-kubernetes-group-version-kind; specify api_version and kind in [[crd_schemas]]")
+		}
+		var grouped bool
+		group, version, grouped = strings.Cut(fallbackAPIVersion, "/")
+		if !grouped || group == "" || version == "" || strings.Contains(version, "/") || !validKubernetesAPIVersion(version) {
+			return fmt.Errorf("fallback api_version %q must be a grouped Kubernetes API version", fallbackAPIVersion)
+		}
+		kind = fallbackKind
 	}
 	descriptor := KubernetesResourceDescriptor{APIGroup: group, Kind: kind, ResourceName: plural, Scope: KubernetesResourceScope(scope)}
 	if _, _, err := kubernetesResourceDescriptorFromPublic(descriptor); err != nil {
